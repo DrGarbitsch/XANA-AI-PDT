@@ -109,7 +109,7 @@ the lookup active and defaults the ID to `xana` when the Secret is found.
 Alternatives:
 
 - *Last signed-in operator with a read role*: keeps installs without the client working, but runs act as a random
-  person and stop when they sign out. Rejected with Marcel.
+  person and stop when they sign out. Rejected.
 - *Live updates with one subscription per operator*: exact per-operator rights at the broker, but one broker
   subscription and MQTT topic per session. The stream is already gated per operator by the read role, and the
   service client reads the same data a reader may. Rejected.

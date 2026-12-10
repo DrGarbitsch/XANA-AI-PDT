@@ -93,7 +93,7 @@ sets not chosen; roles outside the sets (`Factory-Writer`, other clients) are ne
 
 Keycloak name of the KMS role: it stays `kms-admin`, which XANA already checks and k3d's users already hold; the UI
 calls it *KMS deployer*. Renaming the Keycloak role to `KMS-deployer` would only change the default of
-`KMS_ADMIN_ROLE` and the DigitalTwin chart; Marcel can still confirm or change this before implementation.
+`KMS_ADMIN_ROLE` and the DigitalTwin chart, and would make every existing holder lose the role, so it was not chosen.
 
 Alternatives: free choice of any role on `scorpio` (no allowlist, offers `Factory-Writer`, which nothing checks);
 assigning only the `scorpio` roles (users would lack the knowledge base's roles the installer's user has).
@@ -190,5 +190,4 @@ Keycloak's body is never passed through.
 
 ## Open Questions
 
-- Whether the Keycloak role for KMS deployment is renamed from `kms-admin` to `KMS-deployer` (decision 4; it changes a
-  default only).
+None.
