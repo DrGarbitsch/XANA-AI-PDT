@@ -228,7 +228,11 @@ test('a Factory-Admin without Tenant-Admin sees no Users entry and is refused by
   await expect(page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name: 'Users' })).toHaveCount(0)
   for (const [method, path] of [['GET', '/api/users'], ['GET', '/api/users/actions'], ['POST', '/api/users']]) {
     const answer = await page.context().request.fetch(path, { method, headers: HEADER, data: method === 'POST' ? { ...NEW_USER, roleSets: [] } : undefined })
-    expect(answer.status(), `${method} ${path}`).toBe(401)
+    // Signed in, but without the role: 403; 401 means no session.
+    expect(answer.status(), `${method} ${path}`).toBe(403)
     expect((await answer.json()).error).toMatchObject({ kind: 'unauthorized', message: 'Only an operator with the realm role Tenant-Admin can manage users.' })
   }
+  // The refusal doesn't end the session.
+  expect((await page.context().request.get('/api/auth/status')).status()).toBe(200)
+  await expect(page.getByRole('navigation', { name: 'Main' })).toBeVisible()
 })

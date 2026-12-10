@@ -52,8 +52,11 @@ def _check_superuser(request: Request, operator: OperatorSession | None) -> User
     """Refuses whoever isn't a tenant superuser, before anything reaches Keycloak. With sign-in off nobody is one,
     and user management is off: the caller says so."""
     users = _users(request)
-    if sign_in_on(request) and (operator is None or not operator.may_manage_users()):
+    if sign_in_on(request) and operator is None:
         raise unauthorized(users.refusal())
+    if sign_in_on(request) and not operator.may_manage_users():
+        # Signed in, but without the role: 403, as a reader's change of the data; 401 means no session.
+        raise Refused("unauthorized", users.refusal(), status=403)
     return users
 
 

@@ -90,7 +90,7 @@ def test_whoever_is_not_a_tenant_superuser_is_refused_before_keycloak(method, te
     with TestClient(users_app(realm)) as client:
         sign_in(client, operator)
         answer = call(client, method, template, somebody)
-    assert answer.status_code == 401, answer.text
+    assert answer.status_code == 403, answer.text  # signed in, but without the role: 401 stays for no session
     assert answer.json()["error"] == {"kind": "unauthorized", "message": NOT_SUPERUSER}
     assert realm.requests == []
     assert realm.users[somebody]["enabled"] is True and "anna" not in {u["username"] for u in realm.users.values()}

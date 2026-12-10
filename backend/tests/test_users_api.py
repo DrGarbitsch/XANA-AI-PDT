@@ -96,7 +96,7 @@ def test_a_factory_admin_is_refused_and_the_refusal_is_recorded(realm, log):
     with TestClient(users_app(realm)) as client:
         sign_in(client, "admin")
         answer = client.post("/api/users", json={**ANNA, "roleSets": ["factory-reader"]}, headers=HEADER)
-    assert answer.status_code == 401
+    assert answer.status_code == 403  # signed in without the role, as a reader's write
     assert answer.json()["error"] == {"kind": "unauthorized", "message": NOT_SUPERUSER}
     assert realm.requests == []
     (entry,) = records(log)
