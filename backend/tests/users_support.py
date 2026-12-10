@@ -321,3 +321,47 @@ class AdminRealm:
         else:
             held.difference_update(names)
         return httpx.Response(204)
+
+
+# The backend with user management, and its operators ---------------------------------------------------------------
+
+TENANT_ADMIN = {"realm_access": {"roles": ["Tenant-Admin"]}}
+OPERATORS = {
+    "tenant": TENANT_ADMIN,
+    "other-tenant": TENANT_ADMIN,
+    "admin": {"resource_access": {"scorpio": {"roles": ["Factory-Admin"]}}, "realm_access": {"roles": ["kms-admin"]}},
+    "reader": {"resource_access": {"scorpio": {"roles": ["Factory-Reader"]}}},
+    "kms": {"realm_access": {"roles": ["kms-admin"]}},
+    "client-tenant": {"resource_access": {"scorpio": {"roles": ["Tenant-Admin"]}}},
+}
+HEADER = {"X-XANA-Request": "1"}
+COOKIE = "xana_session"
+
+
+def users_app(admin_realm: AdminRealm | None = None, configured: bool = True, **settings: Any) -> Any:
+    """The backend with sign-in (the operators above, password `<name>-pw`) and, when `configured`, user management
+    against `admin_realm`. The realm knows each operator as a user with id `id-<name>`."""
+    from app.auth import KeycloakSession
+    from app.main import create_app
+    from tests.conftest import make_settings
+    from tests.session_support import Realm
+
+    admin_realm = admin_realm if admin_realm is not None else AdminRealm()
+    for name in OPERATORS:
+        if f"id-{name}" not in admin_realm.users:
+            held = ("Tenant-Admin",) if "tenant" in name and name != "client-tenant" else ()
+            admin_realm.add_user(name, realm=held, user_id=f"id-{name}")
+    values: dict[str, Any] = {"keycloak_url": URL, "keycloak_client_id": "scorpio", "llm_provider": "scripted"}
+    if configured:
+        values |= {"keycloak_user_admin_client_id": ADMIN_CLIENT, "keycloak_user_admin_client_secret": ADMIN_SECRET}
+    app_settings = make_settings(**(values | settings))
+    session = KeycloakSession(app_settings, transport=httpx.MockTransport(Realm(**OPERATORS)))
+    app = create_app(app_settings, session=session, user_admin_transport=httpx.MockTransport(admin_realm))
+    app.state.admin_realm = admin_realm
+    return app
+
+
+def sign_in(client: Any, name: str) -> None:
+    client.cookies.clear()
+    answer = client.post("/api/auth/connect", json={"username": name, "password": f"{name}-pw"}, headers=HEADER)
+    assert answer.status_code == 200, answer.text
