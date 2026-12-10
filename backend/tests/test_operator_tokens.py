@@ -15,10 +15,13 @@
 #
 """Each request carries the token, and is checked with the roles, of the operator who made it."""
 
+import re
+import time
+
 import httpx
 from fastapi.testclient import TestClient
 
-from app.auth import KeycloakSession, token_claims
+from app.auth import MAX_SESSIONS, KeycloakSession, token_claims
 from app.main import create_app
 from tests.conftest import make_settings
 from tests.session_support import ADMIN, HEADER, READER, URL, Realm
@@ -156,6 +159,81 @@ def test_nothing_reaches_the_broker_with_an_operators_token_outside_a_request():
         signed_in(client, "alice")
         assert app.state.session.token() is None
         assert app.state.broker.headers().get("Authorization") is None
+
+
+def _api_routes(app):
+    for path, operations in app.openapi()["paths"].items():
+        if path.startswith("/api"):
+            for method in sorted(operations):
+                yield method.upper(), re.sub(r"\{[^}]+\}", "x", path)
+
+
+OPEN = {("GET", "/api/auth/config"), ("GET", "/api/auth/status"), ("POST", "/api/auth/connect")}
+
+
+def test_a_request_without_a_cookie_reaches_no_platform_service(monkeypatch):
+    """Every route under /api but the open three: refused before anything is read or written anywhere."""
+    app = make_app()
+    calls = []
+    app.state.ontology._transport = httpx.MockTransport(lambda request: calls.append(request) or httpx.Response(200))
+
+    async def anywhere(self, request):  # any other call the backend makes over the network
+        calls.append(request)
+        return httpx.Response(503)
+
+    with TestClient(app) as client:
+        signed_in(client, "alice")
+        client.cookies.clear()
+        monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", anywhere)
+        routes = [route for route in _api_routes(app) if route not in OPEN]
+        assert len(routes) > 60
+        for method, path in routes:
+            answer = client.request(method, path, headers=HEADER, json={})
+            assert answer.status_code == 401, (method, path)
+        assert app.state.fake_broker.seen == []
+        assert app.state.fake_history.seen == []
+        assert calls == []
+
+
+def test_a_session_ended_by_failed_refreshes_is_refused_at_its_next_request():
+    realm = Realm(expires_in=61)
+    configured = make_settings(keycloak_url=URL, keycloak_client_id="scorpio", llm_provider="scripted")
+    app = create_app(
+        configured, session=KeycloakSession(configured, transport=httpx.MockTransport(realm), retry_s=0.01)
+    )
+    app.state.broker._transport = httpx.MockTransport(broker := Broker())
+    with TestClient(app) as client:
+        cookies = signed_in(client, "alice", "bob")
+        realm.failing.add("alice")
+        alices = app.state.session.resolve(cookies["alice"])
+        deadline = time.monotonic() + 5
+        while not alices.ended:
+            assert time.monotonic() < deadline, "alice's session never ended"
+            time.sleep(0.02)
+        use(client, cookies["alice"])
+        refused = client.get(f"/api/ngsi/entities/{ENTITY}")
+        assert (refused.status_code, refused.json()["error"]["kind"]) == (401, "unauthorized")
+        assert broker.seen == []
+        use(client, cookies["bob"])
+        assert client.get(f"/api/ngsi/entities/{ENTITY}").status_code == 200
+        assert [who for _, _, who in broker.seen] == ["bob"]
+
+
+def test_the_session_ended_by_the_limit_on_sessions_is_refused_at_its_next_request():
+    app = make_app(Realm(alice=ADMIN, bob=READER, carol=READER))
+    with TestClient(app) as client:
+        cookies = signed_in(client, "alice", "bob")
+        use(client, cookies["bob"])
+        assert client.get("/api/auth/status").json()["valid"] is True  # alice is now the least recently used
+        for _ in range(MAX_SESSIONS - 1):
+            signed_in(client, "carol")
+        assert app.state.session.count == MAX_SESSIONS
+        use(client, cookies["alice"])
+        refused = client.get(f"/api/ngsi/entities/{ENTITY}")
+        assert (refused.status_code, refused.json()["error"]["kind"]) == (401, "unauthorized")
+        assert app.state.fake_broker.seen == []
+        use(client, cookies["bob"])
+        assert client.get(f"/api/ngsi/entities/{ENTITY}").status_code == 200
 
 
 def test_each_operator_sees_their_own_rights_in_the_session_status():
