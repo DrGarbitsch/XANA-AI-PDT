@@ -23,20 +23,20 @@ Coverage of the changed backend and frontend code stays above 80 %; each group l
 
 ## 3. Frontend
 
-- [ ] 3.1 Send credentials and `X-XANA-Request: 1` from the backend HTTP source; verify with the source tests
-- [ ] 3.2 On any 401 from a session route, show the sign-in screen and return to the requested screen after signing in; sign-out ends only this browser's session; verify with component tests of the session gate
-- [ ] 3.3 Drop the machine-events row from "Your access" on the System screen, keeping it in the dependency health; verify with the System screen test
+- [x] 3.1 Send credentials and `X-XANA-Request: 1` from the backend HTTP source; verify with the source tests
+- [x] 3.2 On any 401 from a session route, show the sign-in screen and return to the requested screen after signing in; sign-out ends only this browser's session; verify with component tests of the session gate
+- [x] 3.3 Drop the machine-events row from "Your access" on the System screen, keeping it in the dependency health; verify with the System screen test
 
 ## 4. Local environment, chart and documents
 
-- [ ] 4.1 Development realm (`backend/keycloak/realm-iff.json`): a second operator with Factory-Reader only, and the `xana-events` service account with `scorpio` Factory-Reader; verify by signing in as both against the compose `auth` profile and seeing live updates arrive with nobody signed in
+- [x] 4.1 Development realm (`backend/keycloak/realm-iff.json`): a second operator with Factory-Reader only, and the `xana-events` service account with `scorpio` Factory-Reader; verify by signing in as both against the compose `auth` profile and seeing live updates arrive with nobody signed in
 - [ ] 4.2 Chart: activate the `keycloak-client-secret-xana` lookup, default `KEYCLOAK_SERVICE_CLIENT_ID=xana` when the Secret is found, `NOTES` when it isn't; verify with `helmfile -e default template` with `KUBECONFIG=/dev/null`, and with a rendered lookup present and absent
-- [ ] 4.3 Update `architecture.md` (Sign-in paragraph, machine events identity, API table, live updates) and the backend and helm READMEs (sessions, the header, restarts, how a script signs in, the service client); verify by review against the delta specs
+- [x] 4.3 Update `architecture.md` (Sign-in paragraph, machine events identity, API table, live updates) and the backend and helm READMEs (sessions, the header, restarts, how a script signs in, the service client); verify by review against the delta specs
 
 ## 5. End-to-end verification
 
-- [ ] 5.1 Playwright e2e against the real Keycloak of the compose `auth` profile: two browser contexts sign in as the administrator and the reader at once, each sees its own user and rights, the reader's edit is refused while the administrator's succeeds, the reader's sign-out leaves the administrator signed in; verify the spec passes in `frontend/e2e/backend/`
-- [ ] 5.2 Against the real Keycloak and broker: a request without a cookie gets 401, a cross-origin form post without the header gets 403, a backend restart sends both browsers to the sign-in screen; record what was run in the pull request
+- [x] 5.1 Playwright e2e against the real Keycloak of the compose `auth` profile: two browser contexts sign in as the administrator and the reader at once, each sees its own user and rights, the reader's edit is refused while the administrator's succeeds, the reader's sign-out leaves the administrator signed in; verify the spec passes in `frontend/e2e/backend/`
+- [x] 5.2 Against the real Keycloak and broker: a request without a cookie gets 401, a cross-origin form post without the header gets 403, a backend restart sends both browsers to the sign-in screen; record what was run in the pull request
 - [ ] 5.3 Check every scenario of the delta specs against the implementation and report the result per scenario in the pull request
 - [ ] 5.4 `openspec validate operator-sessions --strict` passes
 
