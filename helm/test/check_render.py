@@ -389,6 +389,61 @@ def check_machine_events_settings(chart: str) -> None:
     assert set(rendered["Secret/x-backend"]["stringData"]) >= {"EVENT_WEBHOOK_SECRET", "KEYCLOAK_SERVICE_CLIENT_SECRET"}
 
 
+SERVICE_CLIENT_LOOKUP = ('backend.secretLookups=[{"variable":"KEYCLOAK_SERVICE_CLIENT_SECRET",'
+                         '"secret":"keycloak-client-secret-xana","key":"CLIENT_SECRET","namespace":"$platformNamespace"}]')
+SIGN_IN = "backend.config.KEYCLOAK_URL=https://kc.example.org"
+
+
+def platform_client(found: bool) -> str:
+    data = {"iff/keycloak-client-secret-xana": {"CLIENT_ID": "xana", "CLIENT_SECRET": SECRET_VALUE}} if found else {}
+    return "testLookups=" + json.dumps(data)
+
+
+def client_notes(chart: str, found: bool) -> str:
+    return render_notes(chart, "--set-json", SERVICE_CLIENT_LOOKUP, "--set-json", platform_client(found), "--set", SIGN_IN)
+
+
+def check_platform_service_client(chart: str) -> None:
+    """The platform's client xana by default, when its Secret is found and no other client is given."""
+    # Found: the secret goes to the backend's Secret, the ID xana to its ConfigMap, and the secret to no ConfigMap.
+    rendered = render(chart, f"json:{SERVICE_CLIENT_LOOKUP}", f"json:{platform_client(True)}", SIGN_IN)
+    config = rendered["ConfigMap/x-backend"]["data"]
+    assert config["KEYCLOAK_SERVICE_CLIENT_ID"] == "xana", config
+    assert rendered["Secret/x-backend"]["stringData"]["KEYCLOAK_SERVICE_CLIENT_SECRET"] == SECRET_VALUE
+    for name, document in rendered.items():
+        if name.startswith("ConfigMap/"):
+            assert SECRET_VALUE not in str(document), name
+    notes = client_notes(chart, True)
+    assert "live updates are off" not in notes, notes
+
+    # Not found: the render succeeds, neither variable is set, and NOTES says what is off and why.
+    rendered = render(chart, f"json:{SERVICE_CLIENT_LOOKUP}", f"json:{platform_client(False)}", SIGN_IN)
+    assert "KEYCLOAK_SERVICE_CLIENT_ID" not in rendered["ConfigMap/x-backend"]["data"]
+    assert "KEYCLOAK_SERVICE_CLIENT_SECRET" not in rendered.get("Secret/x-backend", {}).get("stringData", {})
+    notes = client_notes(chart, False)
+    assert "Machine events and live updates are off until the platform has the client xana" in notes, notes
+    assert "keycloak-client-secret-xana" in notes, notes
+
+    # Another client, given in the shell or the environment file, wins over the default and the lookup.
+    rendered = render(chart, f"json:{SERVICE_CLIENT_LOOKUP}", f"json:{platform_client(True)}", SIGN_IN,
+                      "backend.config.KEYCLOAK_SERVICE_CLIENT_ID=xana-events", "backend.secret.KEYCLOAK_SERVICE_CLIENT_SECRET=other")
+    assert rendered["ConfigMap/x-backend"]["data"]["KEYCLOAK_SERVICE_CLIENT_ID"] == "xana-events"
+    assert rendered["Secret/x-backend"]["stringData"]["KEYCLOAK_SERVICE_CLIENT_SECRET"] == "other"
+
+    # The secret alone from the shell, as helm/envs/iff-cluster.sh exports it from the same Secret: the ID is xana.
+    rendered = render(chart, SIGN_IN, "backend.secret.KEYCLOAK_SERVICE_CLIENT_SECRET=from-shell")
+    assert rendered["ConfigMap/x-backend"]["data"]["KEYCLOAK_SERVICE_CLIENT_ID"] == "xana"
+
+    # Without a cluster: it renders, with no service client set.
+    rendered = render(chart, f"json:{SERVICE_CLIENT_LOOKUP}", SIGN_IN)
+    assert "KEYCLOAK_SERVICE_CLIENT_ID" not in rendered["ConfigMap/x-backend"]["data"]
+
+    # Sign-in off: a service client is of no use, so a Secret found is neither copied nor stops the render.
+    rendered = render(chart, f"json:{SERVICE_CLIENT_LOOKUP}", f"json:{platform_client(True)}")
+    assert "KEYCLOAK_SERVICE_CLIENT_ID" not in rendered["ConfigMap/x-backend"]["data"]
+    assert "KEYCLOAK_SERVICE_CLIENT_SECRET" not in rendered.get("Secret/x-backend", {}).get("stringData", {})
+
+
 def check_auto_archive_setting(chart: str) -> None:
     config = render(chart, "backend.config.AUTO_ARCHIVE_AFTER_S=0")["ConfigMap/x-backend"]["data"]
     assert config["AUTO_ARCHIVE_AFTER_S"] == "0"
@@ -436,6 +491,13 @@ def check_frontend_nginx_config(chart: str) -> None:
     [volume] = pod["spec"]["volumes"]
     assert volume["name"] == mount["name"] and volume["configMap"]["name"] == "x-frontend"
     assert pod["metadata"]["annotations"]["checksum/config"]
+    # The scheme the browser used: the Ingress's X-Forwarded-Proto when it sends one (it ends TLS), else nginx's
+    # own. The backend marks the session cookie Secure from it.
+    conf = data["default.conf.template"]
+    forwarded = r"map \$http_x_forwarded_proto \$forwarded_proto \{\s*default\s+\$http_x_forwarded_proto;\s*''\s+\$scheme;\s*\}"
+    assert re.search(forwarded, conf), conf
+    assert "proxy_set_header X-Forwarded-Proto $forwarded_proto;" in conf, conf
+    assert "X-Forwarded-Proto $scheme" not in conf, conf
 
 
 def check_images(chart: str) -> None:
@@ -549,6 +611,7 @@ CHECKS = (
     check_notes_list_used_lookups,
     check_no_secret_in_a_config_map,
     check_machine_events_settings,
+    check_platform_service_client,
     check_auto_archive_setting,
     check_tracing_address,
     check_database_ca,
