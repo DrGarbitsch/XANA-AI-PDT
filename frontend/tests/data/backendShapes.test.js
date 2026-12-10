@@ -187,6 +187,15 @@ describe('backend source matches the documented shapes (recorded backend)', () =
     }
   })
 
+  test('users: creating and resetting give the account page where the user sets their own password', async () => {
+    for (const [key, op] of [['users.createUser', 'createUser'], ['users.resetUserPassword', 'resetUserPassword']]) {
+      const fixture = fixtures[key]
+      replay(fixture)
+      const answer = await bindArea('users', backend.users)[op](...ARGS[key](fixture))
+      expect(answer.accountUrl, key).toMatch(/^https?:\/\/.+\/realms\/iff\/account$/)
+    }
+  })
+
   test('users: role sets, disable and enable answer the changed user', async () => {
     for (const [key, op] of [['users.setUserRoles', 'setUserRoles'], ['users.disableUser', 'disableUser'], ['users.enableUser', 'enableUser']]) {
       const fixture = fixtures[key]

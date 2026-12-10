@@ -25,6 +25,7 @@
 import { request } from './http'
 
 const PROVIDER = 'Keycloak'
+const PASSWORD_CHANGE_PENDING = 'password_change_pending'
 const NO_SESSION = { valid: false, user: null, factoryId: null, companyId: null, tokenExpiresInS: null }
 
 let backendAnswered = false
@@ -48,7 +49,17 @@ export const session = {
       throw error
     }
   },
-  signIn: ({ username, password } = {}) => request('session', 'POST', '/api/auth/connect', { body: { username, password } }),
+  signIn: async ({ username, password } = {}) => {
+    try {
+      return await request('session', 'POST', '/api/auth/connect', { body: { username, password } })
+    } catch (error) {
+      // A pending password change: the account page where the user sets it, in the interface's names.
+      if (error?.details?.reason === PASSWORD_CHANGE_PENDING) {
+        error.details = { reason: PASSWORD_CHANGE_PENDING, accountUrl: error.details.account_url ?? null }
+      }
+      throw error
+    }
+  },
   signOut: () => request('session', 'POST', '/api/auth/logout'),
   getFactory: () => request('session', 'GET', '/api/ifric/factory'),
 }

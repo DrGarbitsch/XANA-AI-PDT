@@ -21,6 +21,7 @@
 //   KEYCLOAK_URL=http://keycloak:8080 KEYCLOAK_SERVICE_CLIENT_ID=xana-events \
 //   KEYCLOAK_SERVICE_CLIENT_SECRET=local-development-only-secret KEYCLOAK_USER_ADMIN_CLIENT_ID=xana-user-admin \
 //   KEYCLOAK_USER_ADMIN_CLIENT_SECRET=local-development-only-user-admin-secret LLM_PROVIDER=scripted \
+//   KEYCLOAK_ACCOUNT_URL=http://localhost:8081/realms/iff/account \
 //   docker compose -f backend/compose.yaml --profile auth --profile live up --build
 //   node scripts/record-users-fixtures.mjs                 # BACKEND_URL, default http://localhost:8000
 //

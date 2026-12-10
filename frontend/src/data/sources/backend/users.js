@@ -85,20 +85,20 @@ const changed = async (path) => userFromBackend((await request(AREA, 'POST', pat
 export const users = {
   listUsers: async ({ search, first, max } = {}) =>
     usersFromBackend(await request(AREA, 'GET', '/api/users', { params: { search, first, max }, ...RAW })),
-  // The temporary password is in this answer only.
+  // The temporary password is in this answer only; `accountUrl` is where the user sets their own.
   createUser: async ({ username, firstName, lastName, email, roleSets = [] } = {}) => {
-    const { user, temporaryPassword } = await request(AREA, 'POST', '/api/users', {
+    const { user, temporaryPassword, accountUrl } = await request(AREA, 'POST', '/api/users', {
       body: { username, firstName, lastName, email, roleSets }, ...RAW,
     })
-    return { user: userFromBackend(user), temporaryPassword }
+    return { user: userFromBackend(user), temporaryPassword, accountUrl: accountUrl ?? null }
   },
   setUserRoles: async (id, roleSets = []) =>
     userFromBackend((await request(AREA, 'PUT', `/api/users/${seg(id)}/roles`, { body: { roleSets }, ...RAW })).user),
   disableUser: (id) => changed(`/api/users/${seg(id)}/disable`),
   enableUser: (id) => changed(`/api/users/${seg(id)}/enable`),
   resetUserPassword: async (id) => {
-    const { user, temporaryPassword } = await request(AREA, 'POST', `/api/users/${seg(id)}/reset-password`, RAW)
-    return { user: userFromBackend(user), temporaryPassword }
+    const { user, temporaryPassword, accountUrl } = await request(AREA, 'POST', `/api/users/${seg(id)}/reset-password`, RAW)
+    return { user: userFromBackend(user), temporaryPassword, accountUrl: accountUrl ?? null }
   },
   // The username typed by the superuser, which the backend compares with the user's.
   deleteUser: async (id, { confirm } = {}) => {

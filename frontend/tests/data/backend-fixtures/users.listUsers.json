@@ -52,7 +52,7 @@
     ],
     "users": [
       {
-        "id": "99937468-5044-4cb9-bdad-44e55b566e81",
+        "id": "0266644a-d8f1-47fb-afda-5d3870a01462",
         "username": "operator",
         "firstName": "Sample",
         "lastName": "Operator",
@@ -83,7 +83,7 @@
         }
       },
       {
-        "id": "00eb597d-7a12-4074-ad91-9edb65153681",
+        "id": "818d416a-3c68-418d-b470-9819c5522b4d",
         "username": "reader",
         "firstName": "Sample",
         "lastName": "Reader",
@@ -114,11 +114,11 @@
         }
       },
       {
-        "id": "c70055da-7758-442a-a914-2470889ba5d7",
-        "username": "recorded-mxi6164t",
+        "id": "51dc5de4-1245-4727-902e-1dcc137bd756",
+        "username": "recorded-mxi6zi78",
         "firstName": "Anna",
         "lastName": "Berg",
-        "email": "recorded-mxi6164t@example.org",
+        "email": "recorded-mxi6zi78@example.org",
         "enabled": true,
         "passwordChangePending": true,
         "tenantAdmin": false,
@@ -143,7 +143,7 @@
         }
       },
       {
-        "id": "8952f8b2-9a27-4ef9-a581-c71596f2d490",
+        "id": "739346c1-6c31-4166-b844-7deeb8e98612",
         "username": "tenant-admin",
         "firstName": "Sample",
         "lastName": "Tenant Admin",
@@ -175,7 +175,7 @@
         }
       },
       {
-        "id": "8665206e-0c58-45eb-a40b-65b34137c357",
+        "id": "a4a08d1f-4878-42ec-be58-d6cc07ae5377",
         "username": "visitor",
         "firstName": "Sample",
         "lastName": "Visitor",

@@ -17,11 +17,22 @@
 import { useState } from 'react'
 import { sourceInfo } from '../data'
 import { Button } from '../ui/components'
+import { isWebAddress } from '../ui/links'
 import { ProductMark, Wordmark } from './Brand'
 
 const MESSAGES = {
   unauthorized: 'Username or password is not correct.',
   unavailable: 'The identity provider could not be reached. Try again in a moment.',
+}
+/** The identity provider refused the correct temporary password: the user sets their own on its account page. */
+export const PASSWORD_CHANGE_PENDING = "Your account is not fully set up: set your own password on the identity provider's account page first, then sign in here with it."
+
+/** What the sign-in screen says about a refused sign-in, and the account page to link to, if any. */
+function refusalOf(err) {
+  if (err?.kind === 'unauthorized' && err.details?.reason === 'password_change_pending') {
+    return { text: PASSWORD_CHANGE_PENDING, accountUrl: isWebAddress(err.details.accountUrl) ? err.details.accountUrl : null }
+  }
+  return { text: MESSAGES[err?.kind] ?? MESSAGES.unavailable, accountUrl: null }
 }
 
 export default function SignInScreen({ provider, onSignIn }) {
@@ -37,7 +48,7 @@ export default function SignInScreen({ provider, onSignIn }) {
     try {
       await onSignIn({ username, password })
     } catch (err) {
-      setError(MESSAGES[err?.kind] ?? MESSAGES.unavailable)
+      setError(refusalOf(err))
       setBusy(false)
     }
   }
@@ -61,7 +72,17 @@ export default function SignInScreen({ provider, onSignIn }) {
           <span className="field__label">Password</span>
           <input name="password" type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
         </label>
-        {error && <p className="signin__error" role="alert">{error}</p>}
+        {error && (
+          <p className="signin__error" role="alert">
+            {error.text}
+            {error.accountUrl && (
+              <>
+                {' '}
+                <a href={error.accountUrl} target="_blank" rel="noopener noreferrer">Set your password (opens in a new tab)</a>
+              </>
+            )}
+          </p>
+        )}
         <Button type="submit" variant="primary" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</Button>
         {sourceInfo?.signInHint && <p className="muted signin__hint">{sourceInfo.signInHint}</p>}
       </form>

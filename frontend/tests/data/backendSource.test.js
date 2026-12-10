@@ -254,6 +254,18 @@ describe('the session cookie and the request header', () => {
     expect(fetch.inits.map((i) => [i.headers['X-XANA-Request'], i.credentials])).toEqual([['1', 'same-origin'], ['1', 'same-origin']])
   })
 
+  test('a sign-in refused for a pending password change carries the reason and the account page', async () => {
+    fakeFetch({
+      'POST /api/auth/connect': {
+        status: 401,
+        body: { error: { kind: 'unauthorized', message: 'Not set up.', details: { reason: 'password_change_pending', account_url: 'http://localhost:8081/realms/iff/account' } } },
+      },
+    })
+    await expect(backend.session.signIn({ username: 'anna', password: 'temporary' })).rejects.toMatchObject({
+      kind: 'unauthorized', details: { reason: 'password_change_pending', accountUrl: 'http://localhost:8081/realms/iff/account' },
+    })
+  })
+
   test('a 401 from a route that needs a session tells whoever listens, a 401 of the sign-in does not', async () => {
     const heard = vi.fn()
     const stop = onSessionRefused(heard)

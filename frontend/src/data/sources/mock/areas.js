@@ -27,10 +27,16 @@ import { KNOWLEDGE_BASE_ENABLED } from '../../interface'
 import { createStreamingArea } from './streamingArea'
 import { createKmsArea } from './kmsArea'
 import { createSystemArea } from './systemArea'
-import { createUsersArea, TENANT_ADMIN_ROLE } from './usersArea'
+import { createUsersArea, MOCK_ACCOUNT_URL, TENANT_ADMIN_ROLE } from './usersArea'
+
+export { MOCK_ACCOUNT_URL }
 
 /** Mock credentials, shown as a hint on the sign-in screen. */
 export const MOCK_CREDENTIALS = { username: 'operator', password: 'operator' }
+/** A user whose password change is pending: the identity provider refuses the sign-in until it is set. */
+export const MOCK_PENDING_CREDENTIALS = { username: 'new.operator', password: 'temporary' }
+/** The backend's words for that refusal. */
+const NOT_SET_UP = "Your account is not fully set up: set your own password on the identity provider's account page first, then sign in here with it."
 
 /** Builds the mock implementations of the interface areas on top of a store. */
 const MOCK_TOKEN_LIFETIME_S = 300
@@ -70,6 +76,9 @@ export function createAreas(store) {
     })),
     getSession: withControls('session', sessionResult),
     signIn: withControls('session', ({ username, password } = {}) => {
+      if (username === MOCK_PENDING_CREDENTIALS.username && password === MOCK_PENDING_CREDENTIALS.password) {
+        throw new DataError('session', 'unauthorized', NOT_SET_UP, { reason: 'password_change_pending', accountUrl: MOCK_ACCOUNT_URL })
+      }
       if (username !== MOCK_CREDENTIALS.username || password !== MOCK_CREDENTIALS.password) {
         throw new DataError('session', 'unauthorized', 'Username or password is not correct.')
       }

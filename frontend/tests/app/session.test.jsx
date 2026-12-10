@@ -14,10 +14,15 @@
 // limitations under the License.
 //
 
-import { act, screen } from '@testing-library/react'
+import { act, render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import SignInScreen from '../../src/app/SignInScreen'
+import { DataError } from '../../src/data/errors'
+import { MOCK_ACCOUNT_URL, MOCK_PENDING_CREDENTIALS } from '../../src/data/sources/mock/areas'
 import { writeControls } from '../../src/data/sources/mock/controls'
 import { renderApp } from '../helpers'
+
+const PENDING = "Your account is not fully set up: set your own password on the identity provider's account page first, then sign in here with it."
 
 async function signIn(user, password = 'operator') {
   await user.type(screen.getByLabelText('Username'), 'operator')
@@ -48,6 +53,39 @@ test('wrong credentials keep the sign-in screen with a specific message', async 
   await signIn(user, 'wrong')
   expect(await screen.findByRole('alert')).toHaveTextContent('Username or password is not correct.')
   expect(screen.getByLabelText('Username')).toBeVisible()
+  expect(screen.queryByRole('link', { name: /Set your password/ })).not.toBeInTheDocument()
+})
+
+test('a pending password change: says to set it on the account page first, with the link, and nothing else', async () => {
+  const user = userEvent.setup()
+  renderApp({ path: '/alerts' })
+  await user.type(await screen.findByLabelText('Username'), MOCK_PENDING_CREDENTIALS.username)
+  await user.type(screen.getByLabelText('Password'), MOCK_PENDING_CREDENTIALS.password)
+  await user.click(screen.getByRole('button', { name: 'Sign in' }))
+  const alert = await screen.findByRole('alert')
+  expect(alert).toHaveTextContent(PENDING)
+  expect(alert).not.toHaveTextContent('not correct')
+  const link = within(alert).getByRole('link', { name: /Set your password/ })
+  expect(link).toHaveAttribute('href', MOCK_ACCOUNT_URL)
+  expect(link).toHaveAttribute('target', '_blank')
+  expect(link.getAttribute('rel')).toMatch(/noopener/)
+  expect(screen.getByLabelText('Username')).toBeVisible()
+  // XANA asks for no new password: the screen has its one password field only.
+  expect(document.querySelectorAll('input[type="password"]')).toHaveLength(1)
+})
+
+test('a pending password change with an address that is not a web address: the message, but no link', async () => {
+  const user = userEvent.setup()
+  for (const accountUrl of ['javascript:alert(1)', null, 'data:text/html,x']) {
+    const refused = new DataError('session', 'unauthorized', 'from the backend', { reason: 'password_change_pending', accountUrl })
+    const { unmount } = render(<SignInScreen provider="Keycloak" onSignIn={() => Promise.reject(refused)} />)
+    await user.type(screen.getByLabelText('Username'), 'anna')
+    await user.type(screen.getByLabelText('Password'), 'x')
+    await user.click(screen.getByRole('button', { name: 'Sign in' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent(PENDING)
+    expect(screen.queryByRole('link')).not.toBeInTheDocument()
+    unmount()
+  }
 })
 
 test('an unreachable identity provider gets a different message', async () => {

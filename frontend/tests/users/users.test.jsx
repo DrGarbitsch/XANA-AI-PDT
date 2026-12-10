@@ -13,11 +13,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //
-import { act, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { users } from '../../src/data'
 import { writeControls } from '../../src/data/sources/mock/controls'
+import { MOCK_ACCOUNT_URL } from '../../src/data/sources/mock/areas'
 import { NO_DATABASE, PROVIDER_DOWN } from '../../src/data/sources/mock/usersArea'
+import { PasswordHandover } from '../../src/features/users/UserDialogs'
 import { actionText, noRightText, notConfiguredText, setsText } from '../../src/features/users/roleSets'
 import { renderApp, renderAppWith, signInMock } from '../helpers'
 
@@ -101,11 +103,15 @@ describe('Users area', () => {
     expect(within(paging).getByText('Users 1–25 of 30')).toBeVisible()
     expect(within(paging).getByRole('button', { name: 'Previous page' })).toBeDisabled()
     await user.click(within(paging).getByRole('button', { name: 'Next page' }))
-    expect(await screen.findByText('Users 26–30 of 30')).toBeVisible()
+    // The list renders again as the page arrives: each check waits for the settled list, not a replaced node.
+    await waitFor(() => expect(screen.getByText('Users 26–30 of 30')).toBeVisible())
     expect(screen.getByRole('button', { name: 'Next page' })).toBeDisabled()
-    expect(await row('worker-24')).toBeVisible()
+    await waitFor(() => {
+      const table = screen.getByRole('table', { name: 'Users with their state and role sets' })
+      expect(within(table).getByRole('row', { name: /^worker-24\b/ })).toBeVisible()
+    })
     await user.click(screen.getByRole('button', { name: 'Previous page' }))
-    expect(await screen.findByText('Users 1–25 of 30')).toBeVisible()
+    await waitFor(() => expect(screen.getByText('Users 1–25 of 30')).toBeVisible())
   })
 
   test('without Tenant-Admin: no user is listed, and it says which role may', async () => {
@@ -166,7 +172,9 @@ describe('create a user', () => {
     const done = await createAnna(user)
     const password = within(done).getByTestId('temporary-password').textContent
     expect(password).toMatch(/^[A-Za-z0-9]{20}$/)
-    expect(within(done).getByText(/must set their own password at the first sign-in/)).toBeVisible()
+    expect(within(done).getByText(/anna first sets their own password on/)).toBeVisible()
+    expect(within(done).getByRole('link', { name: "the identity provider's account page" })).toHaveAttribute('href', MOCK_ACCOUNT_URL)
+    expect(within(done).getByRole('link', { name: "the identity provider's account page" })).toHaveAttribute('target', '_blank')
     await user.click(within(done).getByRole('button', { name: 'Copy' }))
     expect(await within(done).findByText('Copied to the clipboard.')).toBeVisible()
     expect(await navigator.clipboard.readText()).toBe(password)
@@ -333,7 +341,8 @@ describe('change, disable, enable, reset and delete', () => {
     const password = within(done).getByTestId('temporary-password').textContent
     expect(password).toHaveLength(20)
     expect(within(done).getByRole('button', { name: 'Copy' })).toBeVisible()
-    expect(within(done).getByText(/at the next sign-in/)).toBeVisible()
+    expect(within(done).getByText(/john\.smith first sets their own password on/)).toBeVisible()
+    expect(within(done).getByRole('link', { name: "the identity provider's account page" })).toHaveAttribute('href', MOCK_ACCOUNT_URL)
     await user.click(within(done).getByRole('button', { name: 'Close' }))
     expect(document.body.textContent).not.toContain(password)
     expect(within(await row('john.smith')).getByText('Password change pending')).toBeVisible()
@@ -347,6 +356,17 @@ describe('change, disable, enable, reset and delete', () => {
     writeControls({ users: { providerDown: true } })
     await user.click(within(ask).getByRole('button', { name: 'Reset password' }))
     expect(await within(ask).findByRole('alert')).toHaveTextContent(`Not reset: ${PROVIDER_DOWN}`)
+  })
+})
+
+describe('the password handover', () => {
+  test('without a web address for the account page: says where, but links nowhere', () => {
+    for (const accountUrl of [null, 'javascript:alert(1)']) {
+      const { unmount } = render(<PasswordHandover username="anna" password="x" accountUrl={accountUrl} />)
+      expect(screen.getByText(/anna first sets their own password on the identity provider's account page/)).toBeVisible()
+      expect(screen.queryByRole('link')).not.toBeInTheDocument()
+      unmount()
+    }
   })
 })
 
