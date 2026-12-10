@@ -76,7 +76,7 @@ test('a pending password change: says to set it on the account page first, with 
 
 test('a pending password change with an address that is not a web address: the message, but no link', async () => {
   const user = userEvent.setup()
-  for (const accountUrl of ['javascript:alert(1)', null, 'data:text/html,x']) {
+  for (const accountUrl of ['javascript:alert(1)', null, 'data:text/html,x', 'keycloak.example.org/realms/iff/account']) {
     const refused = new DataError('session', 'unauthorized', 'from the backend', { reason: 'password_change_pending', accountUrl })
     const { unmount } = render(<SignInScreen provider="Keycloak" onSignIn={() => Promise.reject(refused)} />)
     await user.type(screen.getByLabelText('Username'), 'anna')
