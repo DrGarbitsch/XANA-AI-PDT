@@ -42,6 +42,7 @@ from urllib.parse import urlsplit
 import aiomqtt
 import httpx
 
+from app.auth import subscription_roles
 from app.config import Settings
 from app.errors import Refused
 from app.ngsi.broker import ContextBroker
@@ -66,14 +67,14 @@ WAITING = "waiting_for_identity"
 
 
 def needed_role(client_id: str) -> str:
-    """What the service client needs: a read role on the platform's client, as the broker checks it."""
+    """What the MQTT broker asks of the service client's token: a read role on the platform's client."""
     return f"Factory-Admin or Factory-Reader on client {client_id}"
 
 
 def no_service_client(client_id: str) -> str:
     return (
         "Live updates need the service client: set KEYCLOAK_SERVICE_CLIENT_ID and KEYCLOAK_SERVICE_CLIENT_SECRET, "
-        f"for a client with {needed_role(client_id)}. An operator's sign-in doesn't stand in for it."
+        f"for a client with {subscription_roles(client_id)}. An operator's sign-in doesn't stand in for it."
     )
 
 
@@ -190,6 +191,7 @@ class LiveUpdates:
         self._notify_url = settings.mqtt_broker_notify_url or settings.mqtt_broker_url
         self._mgmt_url = settings.mqtt_mgmt_url.rstrip("/")
         self._needed_role = needed_role(settings.keycloak_client_id)
+        self._subscription_roles = subscription_roles(settings.keycloak_client_id)
         # The service identity's token with sign-in on; with sign-in off, none.
         self._token = token
         self._sign_in = sign_in_enabled
@@ -302,7 +304,7 @@ class LiveUpdates:
             self._exists = self._exists and refused.kind != "not_found"
             self._failing = True
             if self._connected:
-                self._set_state("subscription_failed", _failure_reason(refused, self._needed_role))
+                self._set_state("subscription_failed", _failure_reason(refused, self._subscription_roles))
             return
         if self._connected and self._exists and not self._failing:
             self._report_delivery()

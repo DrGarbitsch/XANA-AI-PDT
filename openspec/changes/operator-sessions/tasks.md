@@ -42,9 +42,9 @@ Coverage of the changed backend and frontend code stays above 80 %; each group l
 
 ## 6. The service client subscribes (found on k3d: `xana` with `Factory-Reader` only was refused a subscription with 403)
 
-- [ ] 6.1 Name what the service client needs where a refusal of the context broker is reported: the live-updates subscription's 401/403 reason and the machine watch's 401/403 state say `Factory-Reader` and `Subscriber`, or `Factory-Admin`, on the platform's client; an MQTT refusal still names the read role, which is what the MQTT broker checks; the health hint for `machine_events` says the same; verify with live-update, machine-event and health tests
-- [ ] 6.2 Development realm (`backend/keycloak/realm-iff.json`): the client role `Subscriber` on `scorpio`, held by the `xana-events` service account next to `Factory-Reader`; verify the realm file parses and the service account holds both
-- [ ] 6.3 Documents: the backend README (the identity, the development realm, live updates on the platform), the helm README (machine events, live updates) and `helm/environment/default.yaml` (`keycloakServiceClientId`, `KEYCLOAK_SERVICE_CLIENT_SECRET`) say the service client needs `Factory-Reader` and `Subscriber`; verify by review against the delta specs
+- [x] 6.1 Name what the service client needs where a refusal of the context broker is reported: the live-updates subscription's 401/403 reason and the machine watch's 401/403 state say `Factory-Reader` and `Subscriber`, or `Factory-Admin`, on the platform's client; an MQTT refusal still names the read role, which is what the MQTT broker checks; the health hint for `machine_events` says the same; verify with live-update, machine-event and health tests
+- [x] 6.2 Development realm (`backend/keycloak/realm-iff.json`): the client role `Subscriber` on `scorpio`, held by the `xana-events` service account next to `Factory-Reader`; verify the realm file parses and the service account holds both
+- [x] 6.3 Documents: the backend README (the identity, the development realm, live updates on the platform), the helm README (machine events, live updates) and `helm/environment/default.yaml` (`keycloakServiceClientId`, `KEYCLOAK_SERVICE_CLIENT_SECRET`) say the service client needs `Factory-Reader` and `Subscriber`; verify by review against the delta specs
 
 ## Workflow follow-up
 

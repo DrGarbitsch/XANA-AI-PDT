@@ -66,6 +66,15 @@ SignInHook = Callable[[], Awaitable[None]]
 # them on the platform's client or as realm roles. The broker knows no writer role.
 READ_ROLES = ("Factory-Admin", "Factory-Reader")
 WRITE_ROLE = "Factory-Admin"
+# The role the context broker asks, besides Factory-Admin, to create, renew and delete a subscription. Factory-Reader
+# may list subscriptions but not keep one.
+SUBSCRIBE_ROLE = "Subscriber"
+
+
+def subscription_roles(client_id: str) -> str:
+    """What the service client needs for the subscriptions it keeps: to read and to subscribe, on the platform's
+    client. On the platform, its client `xana` holds both."""
+    return f"Factory-Reader and {SUBSCRIBE_ROLE}, or {WRITE_ROLE}, on client {client_id}"
 
 
 @dataclass

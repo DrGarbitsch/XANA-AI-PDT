@@ -1698,3 +1698,18 @@ async def test_a_subscription_refused_to_the_service_identity_is_a_failure(statu
     await subscription.check()
     assert subscription.state == FAILED
     assert "service identity lacks access" in subscription.detail
+    # Factory-Reader alone may not create a subscription on the platform's broker (k3d: 403)
+    assert "Factory-Reader and Subscriber, or Factory-Admin, on client scorpio" in subscription.detail
+
+
+async def test_a_refusal_names_the_roles_on_the_configured_platform_client():
+    subscription = watch(
+        lambda request: httpx.Response(403),
+        token=lambda: "service",
+        identity_required=True,
+        keycloak_client_id="iff-platform",
+    )
+    await subscription.check()
+    assert subscription.state == FAILED
+    assert "Factory-Reader and Subscriber, or Factory-Admin, on client iff-platform" in subscription.detail
+    assert "scorpio" not in subscription.detail

@@ -313,23 +313,38 @@ async def test_refused_token_names_the_role():
 
 
 async def test_the_reasons_name_the_role_on_the_configured_platform_client():
-    """The service client needs a read role on the platform's client, whatever that client is called."""
-    needed = "Factory-Admin or Factory-Reader on client iff-platform"
+    """The service client needs a read role on the platform's client, whatever that client is called, for the MQTT
+    broker, and Subscriber besides for the context broker to keep its subscription."""
+    read = "Factory-Admin or Factory-Reader on client iff-platform"
+    subscribe = "Factory-Reader and Subscriber, or Factory-Admin, on client iff-platform"
     unconfigured = World(token=None, identity_configured=False, keycloak_client_id="iff-platform")
-    assert needed in unconfigured.live.health()["detail"]
+    assert subscribe in unconfigured.live.health()["detail"]
 
     made = World(keycloak_client_id="iff-platform")
     made.mqtt.failure = Refusal()
     made.live.start()
     await made.settled("refused")
-    assert needed in made.live.health()["detail"] and "scorpio" not in made.live.health()["detail"]
+    assert read in made.live.health()["detail"] and "scorpio" not in made.live.health()["detail"]
     await made.live.stop()
 
     made = World(keycloak_client_id="iff-platform")
     made.broker.create_answer = 403
     made.live.start()
     await made.settled("subscription_failed")
-    assert needed in made.live.health()["detail"] and "scorpio" not in made.live.health()["detail"]
+    assert subscribe in made.live.health()["detail"] and "scorpio" not in made.live.health()["detail"]
+    await made.live.stop()
+
+
+async def test_a_subscription_refused_to_a_reader_names_subscriber():
+    """The platform's broker refuses creating a subscription to Factory-Reader alone (k3d: 403)."""
+    made = World()
+    made.broker.create_answer = 403
+    made.live.start()
+    await made.settled("subscription_failed")
+    health = made.live.health()
+    assert health["status"] == "unavailable"
+    assert "HTTP 403" in health["detail"]
+    assert "Factory-Reader and Subscriber, or Factory-Admin, on client scorpio" in health["detail"]
     await made.live.stop()
 
 

@@ -280,7 +280,10 @@ async def test_access_lists_no_machine_events_entry_whatever_the_subscription():
 
 
 async def test_a_refused_subscription_shows_only_in_the_machine_events_check():
-    detail = "The context broker answered HTTP 403; trying again. The service identity lacks access to it."
+    detail = (
+        "The context broker answered HTTP 403; trying again. The service identity lacks access to it: "
+        "it needs Factory-Reader and Subscriber, or Factory-Admin, on client scorpio."
+    )
     for rights in (NO_ROLE, READER, ADMIN):
         report = await with_watch(FAILED, rights, detail).report(fresh=True)
         assert (events_check(report)["status"], events_check(report)["detail"]) == ("error", detail)

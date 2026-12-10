@@ -94,7 +94,7 @@ HINTS = {
     "ifric": "Check IFRIC_URL, with its port, and that it shares a realm with the dataspace.",
     "machine_events": (
         "Check CALLBACK_BASE_URL, that the context broker can reach it, and that the service client "
-        "(KEYCLOAK_SERVICE_CLIENT_ID) has read access to the broker."
+        "(KEYCLOAK_SERVICE_CLIENT_ID) has Factory-Reader and Subscriber, or Factory-Admin, on the broker's client."
     ),
 }
 

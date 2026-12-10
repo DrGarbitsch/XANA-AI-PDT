@@ -30,6 +30,7 @@ from typing import Any
 
 import httpx
 
+from app.auth import subscription_roles
 from app.config import Settings
 from app.redact import mask_url
 
@@ -240,7 +241,8 @@ class MachineWatch:
         if status in (401, 403):
             # A service identity that lacks access is an outage of machine events for everyone.
             detail = (
-                f"The context broker answered HTTP {status}; trying again. The service identity lacks access to it."
+                f"The context broker answered HTTP {status}; trying again. The service identity lacks access to it: "
+                f"it needs {subscription_roles(self._s.keycloak_client_id)}."
             )
             self._set(FAILED, detail)
             return

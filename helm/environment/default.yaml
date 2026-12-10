@@ -125,8 +125,9 @@ keycloakUrl: ""
 #   If empty: escalation to machine builders through IFRIC is off.
 factoryId: ""
 
-# A Keycloak client with a service account and read access to Scorpio: the only identity of machine events
-# and live updates under sign-in. Needs keycloakUrl, and KEYCLOAK_SERVICE_CLIENT_SECRET (Section 3).
+# A Keycloak client with a service account that holds Factory-Reader and Subscriber (or Factory-Admin) on Scorpio's
+# client: the only identity of machine events and live updates under sign-in. Needs keycloakUrl, and
+# KEYCLOAK_SERVICE_CLIENT_SECRET (Section 3).
 #   Example:  xana-events
 #   If empty: xana, the platform's client, when apply finds its Secret keycloak-client-secret-xana in
 #             platformNamespace; else machine events and live updates are off under sign-in, as NOTES says.
@@ -223,7 +224,7 @@ alertaApiKey: ""
 eventWebhookSecret: ""
 
 # KEYCLOAK_SERVICE_CLIENT_SECRET
-#   For:      the service client that reads Scorpio for machine events and live updates.
+#   For:      the service client that reads and subscribes to Scorpio for machine events and live updates.
 #   Required: with keycloakServiceClientId.
 #   Get:      that client's Credentials tab in Keycloak.
 #   Read:     else from key CLIENT_SECRET of Secret keycloak-client-secret-xana in platformNamespace: the

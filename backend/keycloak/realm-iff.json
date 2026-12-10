@@ -10,6 +10,9 @@
         },
         {
           "name": "Factory-Reader"
+        },
+        {
+          "name": "Subscriber"
         }
       ]
     }
@@ -133,7 +136,8 @@
       "serviceAccountClientId": "xana-events",
       "clientRoles": {
         "scorpio": [
-          "Factory-Reader"
+          "Factory-Reader",
+          "Subscriber"
         ]
       }
     }

@@ -330,13 +330,13 @@ The IFRIC registry uses `ifricUrl`, including its port, and `factoryId`.
 
 Alerts use `alertaUrl`, which must end in `/api`, and `ALERTA_API_KEY`.
 
-Machine events use `callbackBaseUrl`, the backend as Scorpio reaches it from `iff`, filled in as `http://xana-pdt-backend.xana-pdt.svc.cluster.local:8000`, and `EVENT_WEBHOOK_SECRET`; empty `callbackBaseUrl` turns them off. Under sign-in they need the service client, a Keycloak client with a service account and read access to Scorpio: by default the platform's `xana` (see above), or `keycloakServiceClientId` and `KEYCLOAK_SERVICE_CLIENT_SECRET`. On data with full IRIs, set `machineWatchType` and `machineWatchAttributes` to the platform's names, with `status` in full. Alerts need the plugin loaded in Alerta, which the platform's chart doesn't do. See [Machine events](../backend/README.md#machine-events).
+Machine events use `callbackBaseUrl`, the backend as Scorpio reaches it from `iff`, filled in as `http://xana-pdt-backend.xana-pdt.svc.cluster.local:8000`, and `EVENT_WEBHOOK_SECRET`; empty `callbackBaseUrl` turns them off. Under sign-in they need the service client, a Keycloak client with a service account that holds `Factory-Reader` and `Subscriber` on client `scorpio` (or `Factory-Admin`), since Scorpio lets only `Subscriber` or `Factory-Admin` create a subscription: by default the platform's `xana` (see above), or `keycloakServiceClientId` and `KEYCLOAK_SERVICE_CLIENT_SECRET`. On data with full IRIs, set `machineWatchType` and `machineWatchAttributes` to the platform's names, with `status` in full. Alerts need the plugin loaded in Alerta, which the platform's chart doesn't do. See [Machine events](../backend/README.md#machine-events).
 
 Finished runs move to incident history after `autoArchiveAfterS` seconds without a change; `0` turns it off.
 
 Value hints read `fusekiUrl` and `fusekiDataset`. Set `fusekiGraphBase` to `http://<Fuseki's external host>/<realm>`, as the platform names its graphs after that host.
 
-Live updates use `mqttBrokerUrl`, `mqttMgmtUrl` and, if Scorpio reaches the broker at another address, `mqttBrokerNotifyUrl`. The subscription is the service client's, which needs `Factory-Admin` or `Factory-Reader` on client `scorpio`; each operator's stream needs one of them too. A page served from another address than the UI's needs `wsAllowedOrigins`.
+Live updates use `mqttBrokerUrl`, `mqttMgmtUrl` and, if Scorpio reaches the broker at another address, `mqttBrokerNotifyUrl`. The subscription is the service client's, which needs `Factory-Reader` and `Subscriber` on client `scorpio`, or `Factory-Admin`, as the platform's `xana` has; each operator's stream needs `Factory-Admin` or `Factory-Reader`. A page served from another address than the UI's needs `wsAllowedOrigins`.
 
 Traces go to Langfuse's own service unless `langfuseHost` names your server. Without the two Langfuse keys nothing is traced.
 
