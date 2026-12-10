@@ -61,13 +61,22 @@ LATE_CREATE_S = 1.0
 QUEUE_SIZE = 256
 # A fixed name: the broker's check goes by the token's roles, and the platform treats `admin` specially.
 MQTT_USER = "xana-explorer"
-NEEDED_ROLE = "Factory-Admin or Factory-Reader on client scorpio"
 NOT_CONFIGURED = "not_configured"
 WAITING = "waiting_for_identity"
-NO_SERVICE_CLIENT = (
-    "Live updates need the service client: set KEYCLOAK_SERVICE_CLIENT_ID and KEYCLOAK_SERVICE_CLIENT_SECRET, for a "
-    f"client with {NEEDED_ROLE}. An operator's sign-in doesn't stand in for it."
-)
+
+
+def needed_role(client_id: str) -> str:
+    """What the service client needs: a read role on the platform's client, as the broker checks it."""
+    return f"Factory-Admin or Factory-Reader on client {client_id}"
+
+
+def no_service_client(client_id: str) -> str:
+    return (
+        "Live updates need the service client: set KEYCLOAK_SERVICE_CLIENT_ID and KEYCLOAK_SERVICE_CLIENT_SECRET, "
+        f"for a client with {needed_role(client_id)}. An operator's sign-in doesn't stand in for it."
+    )
+
+
 WAITING_DETAIL = "Live updates start once the service identity has a token."
 NOT_AUTHORISED = {4, 5, 134, 135}
 # The explorer's own changes should come back through the broker within this time.
@@ -119,14 +128,14 @@ def parse_notification(payload: bytes) -> list[dict[str, Any]]:
     return changes
 
 
-def _failure_reason(refused: Refused) -> str:
+def _failure_reason(refused: Refused, role: str) -> str:
     """The status and what it means, never the broker's message: that could quote the endpoint, and its token."""
     status = refused.upstream_status
     if status is None:
         return "The context broker can't keep the live update subscription: it can't be reached."
     reason = f"The context broker can't keep the live update subscription (HTTP {status})."
     if refused.kind == "unauthorized":
-        reason += f" The service client lacks access to it: it needs {NEEDED_ROLE}."
+        reason += f" The service client lacks access to it: it needs {role}."
     return reason
 
 
@@ -180,6 +189,7 @@ class LiveUpdates:
         self._broker_url = settings.mqtt_broker_url
         self._notify_url = settings.mqtt_broker_notify_url or settings.mqtt_broker_url
         self._mgmt_url = settings.mqtt_mgmt_url.rstrip("/")
+        self._needed_role = needed_role(settings.keycloak_client_id)
         # The service identity's token with sign-in on; with sign-in off, none.
         self._token = token
         self._sign_in = sign_in_enabled
@@ -211,7 +221,7 @@ class LiveUpdates:
         self._last_received: float | None = None
         self._expected_by: float | None = None
         if self._not_configured:
-            self._state, self._detail = NOT_CONFIGURED, NO_SERVICE_CLIENT
+            self._state, self._detail = NOT_CONFIGURED, no_service_client(settings.keycloak_client_id)
         elif sign_in_enabled:
             self._state, self._detail = WAITING, WAITING_DETAIL
         else:
@@ -292,7 +302,7 @@ class LiveUpdates:
             self._exists = self._exists and refused.kind != "not_found"
             self._failing = True
             if self._connected:
-                self._set_state("subscription_failed", _failure_reason(refused))
+                self._set_state("subscription_failed", _failure_reason(refused, self._needed_role))
             return
         if self._connected and self._exists and not self._failing:
             self._report_delivery()
@@ -489,7 +499,7 @@ class LiveUpdates:
                 state = "refused"
                 detail = (
                     "The MQTT broker refused the service identity's token or this topic. "
-                    f"The service client needs {NEEDED_ROLE}."
+                    f"The service client needs {self._needed_role}."
                 )
             except Exception as error:  # noqa: BLE001 - every failure means trying again
                 log.info("Live updates: no MQTT connection (%s).", type(error).__name__)

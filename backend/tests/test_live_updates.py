@@ -54,6 +54,7 @@ class FakeBroker:
         self.read_answer: int | None = None  # for reading one by its ID, as the platform's broker refuses with 403
         self.list_answer: int | object | None = None  # a status, or a JSON body, for the list
         self.renew_answer: int | None = None
+        self.create_answer: int | None = None
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -70,6 +71,8 @@ class FakeBroker:
             return httpx.Response(self.read_answer, json=quoted)
         if request.method == "PATCH" and self.renew_answer is not None:
             return httpx.Response(self.renew_answer, json=quoted)
+        if not path and request.method == "POST" and self.create_answer is not None:
+            return httpx.Response(self.create_answer, json=quoted)
         if not path and request.method == "POST":
             body = json.loads(request.content)
             self.subscriptions[body["id"]] = body
@@ -304,8 +307,29 @@ async def test_refused_token_names_the_role():
     made.mqtt.failure = Refusal()
     made.live.start()
     await made.settled("refused")
-    assert "Factory-Reader" in made.live.health()["detail"]
+    assert "Factory-Admin or Factory-Reader on client scorpio" in made.live.health()["detail"]
     assert made.broker.subscriptions == {}
+    await made.live.stop()
+
+
+async def test_the_reasons_name_the_role_on_the_configured_platform_client():
+    """The service client needs a read role on the platform's client, whatever that client is called."""
+    needed = "Factory-Admin or Factory-Reader on client iff-platform"
+    unconfigured = World(token=None, identity_configured=False, keycloak_client_id="iff-platform")
+    assert needed in unconfigured.live.health()["detail"]
+
+    made = World(keycloak_client_id="iff-platform")
+    made.mqtt.failure = Refusal()
+    made.live.start()
+    await made.settled("refused")
+    assert needed in made.live.health()["detail"] and "scorpio" not in made.live.health()["detail"]
+    await made.live.stop()
+
+    made = World(keycloak_client_id="iff-platform")
+    made.broker.create_answer = 403
+    made.live.start()
+    await made.settled("subscription_failed")
+    assert needed in made.live.health()["detail"] and "scorpio" not in made.live.health()["detail"]
     await made.live.stop()
 
 
