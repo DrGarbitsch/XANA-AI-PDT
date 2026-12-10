@@ -5,8 +5,8 @@ change `keycloak-xana-user-management` provides the roles and the `xana-user-adm
 
 ## 1. Settings and the superuser's right
 
-- [ ] 1.1 Add `KEYCLOAK_USER_ADMIN_CLIENT_ID`, `KEYCLOAK_USER_ADMIN_CLIENT_SECRET`, `TENANT_ADMIN_ROLE` and `KEYCLOAK_FUSEKI_CLIENT_ID` to `backend/app/config.py` with the pair checks, and to `backend/.env.example`. Verify with `test_config.py` cases for every scenario of *User management settings*, including that `Settings` never prints the secret.
-- [ ] 1.2 Add the right to manage users to the session status (realm role only) (design 2). Verify with `test_auth.py` cases for every scenario of *Right to manage users*.
+- [x] 1.1 Add `KEYCLOAK_USER_ADMIN_CLIENT_ID`, `KEYCLOAK_USER_ADMIN_CLIENT_SECRET`, `TENANT_ADMIN_ROLE` and `KEYCLOAK_FUSEKI_CLIENT_ID` to `backend/app/config.py` with the pair checks, and to `backend/.env.example`. Verify with `test_config.py` cases for every scenario of *User management settings*, including that `Settings` never prints the secret.
+- [x] 1.2 Add the right to manage users to the session status (realm role only) (design 2). Verify with `test_auth.py` cases for every scenario of *Right to manage users*.
 
 ## 2. Keycloak admin client
 

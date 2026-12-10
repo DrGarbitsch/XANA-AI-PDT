@@ -209,6 +209,11 @@ class OperatorSession:
     def may_write_data(self) -> bool:
         return WRITE_ROLE in self.data_roles()
 
+    def may_manage_users(self) -> bool:
+        """Whether the operator is a tenant superuser: the realm role only, never a client role of that name. It
+        gives no right on the factory's data."""
+        return self._store.tenant_admin_role in self.realm_roles()
+
     def company_id(self) -> str | None:
         return _text(self.claims().get("ifric_company_id"))
 
@@ -244,6 +249,9 @@ class OperatorSession:
             "read_role": self._store.read_role(),
             "may_write_data": self.may_write_data(),
             "write_role": self._store.write_role(),
+            # Whether the operator may manage the realm's users (tenant-user-management).
+            "may_manage_users": self.may_manage_users(),
+            "manage_users_role": self._store.manage_users_role(),
         }
 
     # Keeping it fresh ---------------------------------------------------------------------------
@@ -336,6 +344,14 @@ class KeycloakSession:
         """The role that may change the factory's data, as operators read it."""
         return f"{WRITE_ROLE} on client {self.client_id}"
 
+    @property
+    def tenant_admin_role(self) -> str:
+        return self._s.tenant_admin_role
+
+    def manage_users_role(self) -> str:
+        """The role that may manage users, as operators read it."""
+        return f"realm role {self.tenant_admin_role}"
+
     def no_session(self) -> dict[str, Any]:
         return {
             "valid": False,
@@ -347,6 +363,8 @@ class KeycloakSession:
             "read_role": self.read_role(),
             "may_write_data": None,
             "write_role": self.write_role(),
+            "may_manage_users": False,
+            "manage_users_role": self.manage_users_role(),
         }
 
     @property
