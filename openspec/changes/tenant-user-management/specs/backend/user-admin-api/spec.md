@@ -15,7 +15,7 @@ The backend SHALL offer under `/api/users` the users (`GET /api/users`), creatin
 - **THEN** each answers with the result described in this capability
 
 ### Requirement: Only a tenant superuser
-Every user management route SHALL first check that the operator of the request itself holds the realm role named by `TENANT_ADMIN_ROLE` (default `Tenant-Admin`). Without a session it SHALL answer 401; without the role it SHALL refuse as `unauthorized`, naming the role. In both cases the identity provider SHALL NOT be asked anything.
+Every user management route SHALL first check that the operator of the request itself holds the realm role named by `TENANT_ADMIN_ROLE` (default `Tenant-Admin`). Without a session it SHALL answer 401; a signed-in operator without the role SHALL be refused as `unauthorized` with status 403, naming the role, and SHALL stay signed in. In both cases the identity provider SHALL NOT be asked anything.
 
 #### Scenario: Not signed in
 - **WHEN** a request to `GET /api/users` has no session of its own
@@ -23,7 +23,7 @@ Every user management route SHALL first check that the operator of the request i
 
 #### Scenario: Factory-Admin only
 - **WHEN** an operator with `Factory-Admin` but not `Tenant-Admin` posts a new user
-- **THEN** it is refused as `unauthorized` saying "Only an operator with the realm role Tenant-Admin can manage users.", no request reaches the identity provider, and the refusal is recorded
+- **THEN** it is refused as `unauthorized` with status 403 saying "Only an operator with the realm role Tenant-Admin can manage users.", no request reaches the identity provider, the refusal is recorded, and the operator's session goes on
 
 #### Scenario: Another browser's superuser
 - **WHEN** a tenant superuser is signed in in one browser, and a request without that browser's session posts a new user
