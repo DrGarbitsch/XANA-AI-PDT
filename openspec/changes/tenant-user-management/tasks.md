@@ -29,10 +29,10 @@ change `keycloak-xana-user-management` provides the roles and the `xana-user-adm
 
 ## 5. Operator UI
 
-- [ ] 5.1 Add `listUsers`, `createUser`, `setUserRoles`, `disableUser`, `enableUser`, `resetUserPassword`, `deleteUser` and `listUserActions` to the data interface, the backend source and the mock source (in-memory users), with the backend fixtures and `frontend/docs/data-interface.md`. Verify with the interface and shape tests.
-- [ ] 5.2 Add the Users entry to the navigation for a tenant superuser. Verify with component tests for every scenario of the modified *Main navigation*.
-- [ ] 5.3 Add the Users area (`frontend/src/features/users/`): list, search, paging, role sets with partial ones, the not-configured and no-role states, tenant superusers without controls. Verify with component tests for *Users area*, *Only for a tenant superuser*, *Not configured*, *Role sets shown as XANA knows them* and *Tenant superusers can't be changed here*.
-- [ ] 5.4 Add *New user…* with the one-time password dialog and *Copy*, role changes, *Disable*/*Enable*, *Reset password…*, *Delete…* with the typed username, the refusals and the record list. Verify with component tests for *Create a user*, *Change a user's roles*, *Disable, enable, reset and delete*, *A refusal is shown* and *The record*, and an accessibility check of the dialogs (axe, as `accessibility.spec.js`).
+- [x] 5.1 Add `listUsers`, `createUser`, `setUserRoles`, `disableUser`, `enableUser`, `resetUserPassword`, `deleteUser` and `listUserActions` to the data interface, the backend source and the mock source (in-memory users), with the backend fixtures and `frontend/docs/data-interface.md`. Verify with the interface and shape tests.
+- [x] 5.2 Add the Users entry to the navigation for a tenant superuser. Verify with component tests for every scenario of the modified *Main navigation*.
+- [x] 5.3 Add the Users area (`frontend/src/features/users/`): list, search, paging, role sets with partial ones, the not-configured and no-role states, tenant superusers without controls. Verify with component tests for *Users area*, *Only for a tenant superuser*, *Not configured*, *Role sets shown as XANA knows them* and *Tenant superusers can't be changed here*.
+- [x] 5.4 Add *New user…* with the one-time password dialog and *Copy*, role changes, *Disable*/*Enable*, *Reset password…*, *Delete…* with the typed username, the refusals and the record list. Verify with component tests for *Create a user*, *Change a user's roles*, *Disable, enable, reset and delete*, *A refusal is shown* and *The record*, and an accessibility check of the dialogs (axe, as `accessibility.spec.js`).
 
 ## 6. Local environment, chart and documents
 
