@@ -1437,6 +1437,7 @@ class _Platform(BaseHTTPRequestHandler):
 
     reads: list = []
     grants: list = []
+    require_token = False  # the broker refuses a read without a token, as the platform's does
 
     def log_message(self, *args):
         pass
@@ -1464,7 +1465,9 @@ class _Platform(BaseHTTPRequestHandler):
     def do_GET(self):
         path = self.path.split("?")[0]
         self.reads.append((path, self.headers.get("Authorization")))
-        if path.endswith("/types"):
+        if self.require_token and not self.headers.get("Authorization"):
+            self._send(401, {"title": "Unauthorized"})
+        elif path.endswith("/types"):
             self._send(200, {"typeList": []})
         elif "/entities/" in path:
             self._send(200, {"id": MACHINE, "type": "Machine"})
@@ -1483,7 +1486,7 @@ def _operator_jwt():
 
 @pytest.fixture
 def platform():
-    _Platform.reads, _Platform.grants = [], []
+    _Platform.reads, _Platform.grants, _Platform.require_token = [], [], False
     server = ThreadingHTTPServer(("127.0.0.1", 0), _Platform)
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
@@ -1643,6 +1646,21 @@ async def test_without_a_service_client_a_triggered_run_starts_and_carries_no_to
         await finished_round(client, listed["run_id"])
         assert entity_reads()
         assert set(entity_reads()) == {None}
+
+
+@pytest.mark.db
+async def test_without_a_service_client_a_broker_that_requires_a_token_shows_the_source_unavailable(url, platform):
+    """Machine events "Not configured": the event is accepted and starts a run, whose reads carry no token."""
+    _Platform.require_token = True
+    app = whole_app(url, platform, service_client=False)
+    async with app.router.lifespan_context(app), await app_client(app) as client:
+        await sign_in(client)
+        accepted = await client.post("/events/alert", json={"machine_id": MACHINE, "issue": "x"}, headers=AUTH)
+        assert accepted.json()["accepted"] == 1
+        [listed] = await runs_are(client, 1)
+        run = await finished_round(client, listed["run_id"])
+        assert entity_reads() and set(entity_reads()) == {None}
+        assert "Context broker answered HTTP 401" in json.dumps(run)
 
 
 _DOUBLE = "http://www.w3.org/2001/XMLSchema#double"
