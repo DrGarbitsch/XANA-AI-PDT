@@ -10,8 +10,8 @@ change `keycloak-xana-user-management` provides the roles and the `xana-user-adm
 
 ## 2. Keycloak admin client
 
-- [ ] 2.1 Add the admin client (`backend/app/users/keycloak_admin.py`): client-credentials token kept in memory until 30 s before expiry, users list/count/search, create, update, reset-password, logout, delete, role lookups by name and role mappings, with the error mapping of design 9. Verify with unit tests against an `httpx.MockTransport` Keycloak covering each call, token reuse and refresh, each mapped error, and that no log line or exception text holds the token or Keycloak's body.
-- [ ] 2.2 Add the role sets (design 4): resolution by name, held / partial / none, and the add/remove plan for a change that leaves other roles alone. Verify with unit tests for *Assignable roles* and *Role sets held*, including a missing `kms-admin` and a user with `Factory-Writer`.
+- [x] 2.1 Add the admin client (`backend/app/users/keycloak_admin.py`): client-credentials token kept in memory until 30 s before expiry, users list/count/search, create, update, reset-password, logout, delete, role lookups by name and role mappings, with the error mapping of design 9. Verify with unit tests against an `httpx.MockTransport` Keycloak covering each call, token reuse and refresh, each mapped error, and that no log line or exception text holds the token or Keycloak's body.
+- [x] 2.2 Add the role sets (design 4): resolution by name, held / partial / none, and the add/remove plan for a change that leaves other roles alone. Verify with unit tests for *Assignable roles* and *Role sets held*, including a missing `kms-admin` and a user with `Factory-Writer`.
 
 ## 3. User management routes
 
