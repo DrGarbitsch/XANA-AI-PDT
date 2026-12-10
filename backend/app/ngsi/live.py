@@ -18,6 +18,10 @@
 The agent doesn't use this. See `gh-23-live-updates`'s design for what the platform needs, and why
 the token is in the endpoint: the context broker has no other way to take credentials for MQTT.
 So the endpoint is built only where it is sent, and is never kept, logged or returned.
+
+Every operator shares the one subscription, so with sign-in on it runs on the service identity's token, never an
+operator's: it starts when that identity has a token, follows its renewal, and is deleted only on shutdown. Each
+browser's stream is gated by its operator's session and read role (see `app.api.ngsi`). See `operator-sessions`.
 """
 
 from __future__ import annotations
@@ -58,6 +62,13 @@ QUEUE_SIZE = 256
 # A fixed name: the broker's check goes by the token's roles, and the platform treats `admin` specially.
 MQTT_USER = "xana-explorer"
 NEEDED_ROLE = "Factory-Admin or Factory-Reader on client scorpio"
+NOT_CONFIGURED = "not_configured"
+WAITING = "waiting_for_identity"
+NO_SERVICE_CLIENT = (
+    "Live updates need the service client: set KEYCLOAK_SERVICE_CLIENT_ID and KEYCLOAK_SERVICE_CLIENT_SECRET, for a "
+    f"client with {NEEDED_ROLE}. An operator's sign-in doesn't stand in for it."
+)
+WAITING_DETAIL = "Live updates start once the service identity has a token."
 NOT_AUTHORISED = {4, 5, 134, 135}
 # The explorer's own changes should come back through the broker within this time.
 DELIVERY_TIMEOUT_S = 15.0
@@ -115,7 +126,7 @@ def _failure_reason(refused: Refused) -> str:
         return "The context broker can't keep the live update subscription: it can't be reached."
     reason = f"The context broker can't keep the live update subscription (HTTP {status})."
     if refused.kind == "unauthorized":
-        reason += " The operator's token lacks access to it."
+        reason += f" The service client lacks access to it: it needs {NEEDED_ROLE}."
     return reason
 
 
@@ -164,12 +175,15 @@ class LiveUpdates:
         tick_s: float = TICK_S,
         reconnect_s: tuple[float, ...] = RECONNECT_S,
         transport: httpx.AsyncBaseTransport | None = None,
+        identity_configured: bool = True,
     ) -> None:
         self._broker_url = settings.mqtt_broker_url
         self._notify_url = settings.mqtt_broker_notify_url or settings.mqtt_broker_url
         self._mgmt_url = settings.mqtt_mgmt_url.rstrip("/")
+        # The service identity's token with sign-in on; with sign-in off, none.
         self._token = token
         self._sign_in = sign_in_enabled
+        self._not_configured = sign_in_enabled and not identity_configured
         self._broker = broker
         self._connect = connect
         self._clock = clock
@@ -196,13 +210,19 @@ class LiveUpdates:
         self._wake = asyncio.Event()
         self._last_received: float | None = None
         self._expected_by: float | None = None
-        self._state = "waiting_for_sign_in" if sign_in_enabled else "connecting"
-        self._detail = "Live updates start after sign-in." if sign_in_enabled else "Connecting."
+        if self._not_configured:
+            self._state, self._detail = NOT_CONFIGURED, NO_SERVICE_CLIENT
+        elif sign_in_enabled:
+            self._state, self._detail = WAITING, WAITING_DETAIL
+        else:
+            self._state, self._detail = "connecting", "Connecting."
 
     # The running part ----------------------------------------------------------------------
 
     def start(self) -> None:
-        """Starts, unless running. Waits for nothing: it may be called on every sign-in."""
+        """Starts, unless running or not configured. Waits for nothing."""
+        if self._not_configured:
+            return
         self._stopping = False
         self._wake.clear()
         if self._task is None or self._task.done():
@@ -232,9 +252,7 @@ class LiveUpdates:
                     await asyncio.sleep(LATE_CREATE_S)
                     await asyncio.wait_for(self._delete(), STOP_TIMEOUT_S)
             self._forget()
-        if self._sign_in:
-            self._set_state("waiting_for_sign_in", "Live updates start after sign-in.")
-        else:
+        if not self._not_configured:
             self._set_state("stopped", "Live updates are stopped.")
 
     async def _run(self) -> None:
@@ -254,7 +272,10 @@ class LiveUpdates:
     async def _tick(self) -> None:
         token = self._token()
         if self._sign_in and not token:
-            await self._session_lost()
+            # No token yet, or the renewal is late: a subscription that exists goes on, and is renewed with the
+            # next token. Only a shutdown deletes it.
+            if not self._exists:
+                self._set_state(WAITING, WAITING_DETAIL)
             return
         if self._listener is None or self._listener.done():
             self._listener = asyncio.create_task(self._listen())
@@ -282,7 +303,8 @@ class LiveUpdates:
             self._set_state(
                 "delivery_failed",
                 "A change made here didn't arrive through the MQTT broker. "
-                "Check that the context broker can reach it (MQTT_BROKER_NOTIFY_URL) and accepts the operator's token.",
+                "Check that the context broker can reach it (MQTT_BROKER_NOTIFY_URL) and accepts the service "
+                "identity's token.",
             )
         elif self._last_received is None:
             self._set_state(
@@ -295,14 +317,6 @@ class LiveUpdates:
         """A change was just written through this backend, so a notification should follow."""
         if self._exists and self._connected and self._expected_by is None:
             self._expected_by = self._clock() + DELIVERY_TIMEOUT_S
-
-    async def _session_lost(self) -> None:
-        """Nobody is signed in any more. Whatever was left expires by itself, and goes at the next start."""
-        await self._stop_listening()
-        with contextlib.suppress(Exception):
-            await self._delete()
-        self._forget()
-        self._set_state("waiting_for_sign_in", "Live updates start after sign-in.")
 
     def _forget(self) -> None:
         self._exists = False
@@ -474,7 +488,8 @@ class LiveUpdates:
             except Refusal:
                 state = "refused"
                 detail = (
-                    f"The MQTT broker refused the operator's token or this topic. The operator needs {NEEDED_ROLE}."
+                    "The MQTT broker refused the service identity's token or this topic. "
+                    f"The service client needs {NEEDED_ROLE}."
                 )
             except Exception as error:  # noqa: BLE001 - every failure means trying again
                 log.info("Live updates: no MQTT connection (%s).", type(error).__name__)
@@ -536,7 +551,7 @@ class LiveUpdates:
         received = self._last_received
         expires = datetime.fromtimestamp(self._expires_at, UTC).isoformat() if active else None
         return {
-            "status": "ok" if active else "unavailable",
+            "status": "ok" if active else NOT_CONFIGURED if self._state == NOT_CONFIGURED else "unavailable",
             "state": self._state,
             "detail": self._detail,
             "expires_at": expires,

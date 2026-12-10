@@ -13,10 +13,15 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-"""The operator's session with the identity provider.
+"""The operators' sessions with the identity provider.
 
-One session per backend process, held in memory only. See `gh-21-keycloak-sign-in`'s
-design for why, and what it means.
+One session per operator and browser, held in memory only, under a random identifier that only that browser holds,
+in a cookie. Each session keeps its own tokens fresh. See `operator-sessions`' design for why, and what it means.
+
+A request's operator is in a context variable, set for each request under `/api` (see `app.api.operator`). The
+token callables handed to the platform's clients read it, so every call a request makes carries the token of the
+operator who made it. Code outside a request (startup, the machine watch, live updates, triggered runs) has no
+operator, and so no operator's token.
 """
 
 from __future__ import annotations
@@ -24,10 +29,14 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import contextlib
+import contextvars
 import json
 import logging
+import secrets
 import time
-from collections.abc import Awaitable, Callable
+from collections import OrderedDict
+from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
 from typing import Any, NoReturn
 
@@ -44,6 +53,11 @@ REFRESH_RETRY_S = 12
 PROVIDER_TIMEOUT_S = 10
 MAX_REFRESH_FAILURES = 5
 PROVIDER = "Keycloak"
+# At most this many sessions at once; a sign-in beyond ends the one used least recently.
+MAX_SESSIONS = 200
+SESSION_COOKIE = "xana_session"
+# 256 bits.
+SESSION_ID_BYTES = 32
 
 SignInHook = Callable[[], Awaitable[None]]
 
@@ -89,7 +103,192 @@ def _text(value: Any) -> str | None:
     return value if isinstance(value, str) else None
 
 
+def _roles(holder: Any) -> list[str]:
+    roles = holder.get("roles") if isinstance(holder, dict) else None
+    return [role for role in roles if isinstance(role, str)] if isinstance(roles, list) else []
+
+
+# The requesting operator ----------------------------------------------------------------------------------------
+
+_current: contextvars.ContextVar[OperatorSession | None] = contextvars.ContextVar("xana_operator", default=None)
+
+
+def current_operator() -> OperatorSession | None:
+    """The session of the operator whose request this is, or None: outside a request, or with sign-in off."""
+    return _current.get()
+
+
+def set_current_operator(operator: OperatorSession | None) -> None:
+    """For the rest of this request. Only `app.api.operator` sets it this way."""
+    _current.set(operator)
+
+
+@contextlib.contextmanager
+def acting_as(operator: OperatorSession | None) -> Iterator[None]:
+    """Runs a block as `operator`: what it calls on the platform carries that operator's token while their session
+    lasts, and none after it ends."""
+    token = _current.set(operator)
+    try:
+        yield
+    finally:
+        _current.reset(token)
+
+
+class OperatorSession:
+    """One operator's session in one browser: their tokens, kept fresh until it ends.
+
+    The identifier is only for the cookie. Neither it nor a token is in the session's text, so neither reaches a log
+    line by accident.
+    """
+
+    def __init__(self, store: KeycloakSession, tokens: _Tokens) -> None:
+        self.id = secrets.token_urlsafe(SESSION_ID_BYTES)
+        self._store = store
+        self._tokens: _Tokens | None = tokens
+        self._task: asyncio.Task[None] | None = None
+        self._changing = asyncio.Lock()  # refresh and ending, one at a time
+        self._ended = asyncio.Event()
+        self._learn(tokens)
+
+    def __repr__(self) -> str:
+        return f"OperatorSession(username={self.username!r})"
+
+    __str__ = __repr__
+
+    def _learn(self, tokens: _Tokens) -> None:
+        claims = token_claims(tokens.access)
+        self.subject = str(claims.get("sub") or "")
+        self.username = str(claims.get("preferred_username") or "")
+
+    @property
+    def ended(self) -> bool:
+        return self._ended.is_set()
+
+    async def wait_ended(self) -> None:
+        await self._ended.wait()
+
+    def token(self) -> str | None:
+        """The current access token, or None once the session has ended or the token has run out."""
+        tokens = self._tokens
+        if self.ended or tokens is None or tokens.expires_at <= self._store.clock():
+            return None
+        return tokens.access
+
+    @property
+    def valid(self) -> bool:
+        return self.token() is not None
+
+    def claims(self) -> dict[str, Any]:
+        token = self.token()
+        return token_claims(token) if token else {}
+
+    def realm_roles(self) -> list[str]:
+        return _roles(self.claims().get("realm_access"))
+
+    def client_roles(self) -> list[str]:
+        """The operator's roles on the platform's client."""
+        access = self.claims().get("resource_access")
+        return _roles(access.get(self._store.client_id) if isinstance(access, dict) else None)
+
+    def data_roles(self) -> list[str]:
+        """The operator's roles that the broker checks: on the platform's client and in the realm."""
+        return [*self.client_roles(), *self.realm_roles()]
+
+    def may_read_data(self) -> bool:
+        return any(role in READ_ROLES for role in self.data_roles())
+
+    def may_write_data(self) -> bool:
+        return WRITE_ROLE in self.data_roles()
+
+    def company_id(self) -> str | None:
+        return _text(self.claims().get("ifric_company_id"))
+
+    def data_rights(self) -> dict[str, Any] | None:
+        if not self.valid:
+            return None
+        return {
+            # Who it is, so that the health report never gives one operator another's access.
+            "operator": self.subject or self.username,
+            "read": self.may_read_data(),
+            "write": self.may_write_data(),
+            "read_role": self._store.read_role(),
+            "write_role": self._store.write_role(),
+        }
+
+    def status(self) -> dict[str, Any]:
+        tokens = self._tokens
+        if not self.valid or tokens is None:
+            return self._store.no_session()
+        claims = self.claims()
+        return {
+            "valid": True,
+            "user": {
+                "username": str(claims.get("preferred_username", "")),
+                "name": str(claims.get("name") or claims.get("preferred_username", "")),
+                "email": str(claims.get("email", "")),
+            },
+            "factory_id": _text(claims.get("ifric_factory_id")) or self._store.factory_id,
+            "company_id": self.company_id(),
+            "token_expires_in_s": max(0, round(tokens.expires_at - self._store.clock())),
+            # Whether the operator may read the factory's data: the broker refuses everyone else.
+            "may_read_data": self.may_read_data(),
+            "read_role": self._store.read_role(),
+            "may_write_data": self.may_write_data(),
+            "write_role": self._store.write_role(),
+        }
+
+    # Keeping it fresh ---------------------------------------------------------------------------
+
+    def _start(self) -> None:
+        # In a context of its own: the refresh belongs to no request.
+        self._task = asyncio.create_task(self._keep_fresh(), name="operator session", context=contextvars.Context())
+
+    async def _stop_refresh(self) -> None:
+        task, self._task = self._task, None
+        if task is not None and task is not asyncio.current_task():
+            task.cancel()
+            await asyncio.wait({task})
+
+    async def _keep_fresh(self) -> None:
+        failures = 0
+        while (tokens := self._tokens) is not None and not self.ended:
+            await asyncio.sleep(
+                max(1.0, tokens.expires_at - self._store.clock() - REFRESH_MARGIN_S)
+                if not failures
+                else self._store.retry_s
+            )
+            if await self._refresh():
+                failures = 0
+                continue
+            failures += 1
+            if failures >= MAX_REFRESH_FAILURES:
+                log.warning("A session ended: %d token refreshes failed in a row.", failures)
+                await self._store.end(self, at_provider=False)
+                return
+
+    async def _refresh(self) -> bool:
+        async with self._changing:
+            if self._tokens is None or self.ended:
+                return True  # signed out in the meantime
+            try:
+                tokens = await self._store.refresh(self._tokens.refresh or "")
+            except Exception as error:  # noqa: BLE001 - any failure counts towards ending the session
+                log.warning("Token refresh failed: %s.", type(error).__name__)
+                return False
+            if tokens is None:
+                return False
+            self._tokens = tokens
+            self._learn(tokens)
+            return True
+
+
 class KeycloakSession:
+    """The sessions of every signed-in operator, and the requesting operator's view of them.
+
+    `token`, `status`, `client_roles`, `data_roles`, `may_write_data` and `data_rights` answer for the operator whose
+    request is being handled, and as nobody signed in outside a request.
+    """
+
     def __init__(
         self,
         settings: Settings,
@@ -99,146 +298,163 @@ class KeycloakSession:
     ) -> None:
         self._s = settings
         self._transport = transport
-        self._clock = clock
-        self._retry_s = retry_s
-        self._tokens: _Tokens | None = None
-        self._task: asyncio.Task[None] | None = None
-        self._changing = asyncio.Lock()  # sign-in, sign-out and refresh change the session one at a time
+        self.clock = clock
+        self.retry_s = retry_s
+        # Least recently used first.
+        self._sessions: OrderedDict[str, OperatorSession] = OrderedDict()
         self.on_sign_in: list[SignInHook] = []
 
     @property
     def enabled(self) -> bool:
         return bool(self._s.keycloak_url)
 
-    def token(self) -> str | None:
-        """The current access token, or None when nobody is signed in or it has run out."""
-        if self._tokens is None or self._tokens.expires_at <= self._clock():
-            return None
-        return self._tokens.access
-
-    def config(self) -> dict[str, Any]:
-        return {"enabled": self.enabled, "provider": PROVIDER}
-
     @property
     def client_id(self) -> str:
         return self._s.keycloak_client_id
 
-    def client_roles(self) -> list[str]:
-        """The signed-in operator's roles on the platform's client, from a token this session asked for
-        itself; none when nobody is signed in."""
-        token = self.token()
-        if token is None:
-            return []
-        access = token_claims(token).get("resource_access")
-        client = access.get(self.client_id) if isinstance(access, dict) else None
-        roles = client.get("roles") if isinstance(client, dict) else None
-        return [role for role in roles if isinstance(role, str)] if isinstance(roles, list) else []
+    @property
+    def factory_id(self) -> str | None:
+        return self._s.factory_id
 
-    def data_roles(self) -> list[str]:
-        """The operator's roles that the broker checks: on the platform's client and in the realm."""
-        token = self.token()
-        if token is None:
-            return []
-        access = token_claims(token).get("realm_access")
-        roles = access.get("roles") if isinstance(access, dict) else None
-        realm = [role for role in roles if isinstance(role, str)] if isinstance(roles, list) else []
-        return [*self.client_roles(), *realm]
-
-    def may_write_data(self) -> bool:
-        """Whether the signed-in operator may change the factory's data."""
-        return WRITE_ROLE in self.data_roles()
-
-    def write_role(self) -> str:
-        """The role that may change the factory's data, as operators read it."""
-        return f"{WRITE_ROLE} on client {self.client_id}"
-
-    def data_rights(self) -> dict[str, Any] | None:
-        """What the signed-in operator may do with the factory's data, and the roles that may; None when nobody is
-        signed in."""
-        token = self.token()
-        if token is None:
-            return None
-        claims = token_claims(token)
-        return {
-            # Who it is, so that the health report never gives one operator another's access.
-            "operator": str(claims.get("sub") or claims.get("preferred_username", "")),
-            "read": any(role in READ_ROLES for role in self.data_roles()),
-            "write": self.may_write_data(),
-            "read_role": self.read_role(),
-            "write_role": self.write_role(),
-        }
-
-    def status(self) -> dict[str, Any]:
-        token = self.token()
-        if token is None:
-            return {
-                "valid": False,
-                "user": None,
-                "factory_id": None,
-                "company_id": None,
-                "token_expires_in_s": None,
-                "may_read_data": None,
-                "read_role": self.read_role(),
-                "may_write_data": None,
-                "write_role": self.write_role(),
-            }
-        claims = token_claims(token)
-        return {
-            "valid": True,
-            "user": {
-                "username": str(claims.get("preferred_username", "")),
-                "name": str(claims.get("name") or claims.get("preferred_username", "")),
-                "email": str(claims.get("email", "")),
-            },
-            "factory_id": _text(claims.get("ifric_factory_id")) or self._s.factory_id,
-            "company_id": _text(claims.get("ifric_company_id")),
-            "token_expires_in_s": max(0, round(self._tokens.expires_at - self._clock())),
-            # Whether the operator may read the factory's data: the broker refuses everyone else.
-            "may_read_data": any(role in READ_ROLES for role in self.data_roles()),
-            "read_role": self.read_role(),
-            "may_write_data": self.may_write_data(),
-            "write_role": self.write_role(),
-        }
+    def config(self) -> dict[str, Any]:
+        return {"enabled": self.enabled, "provider": PROVIDER}
 
     def read_role(self) -> str:
         """The roles that may read the factory's data, as operators read them."""
         return f"{' or '.join(READ_ROLES)} on client {self.client_id}"
 
-    async def connect(self, username: str, password: str) -> dict[str, Any]:
+    def write_role(self) -> str:
+        """The role that may change the factory's data, as operators read it."""
+        return f"{WRITE_ROLE} on client {self.client_id}"
+
+    def no_session(self) -> dict[str, Any]:
+        return {
+            "valid": False,
+            "user": None,
+            "factory_id": None,
+            "company_id": None,
+            "token_expires_in_s": None,
+            "may_read_data": None,
+            "read_role": self.read_role(),
+            "may_write_data": None,
+            "write_role": self.write_role(),
+        }
+
+    @property
+    def count(self) -> int:
+        """How many sessions there are. (Not `len`: a store without sessions is still a store.)"""
+        return len(self._sessions)
+
+    # The requesting operator ----------------------------------------------------------------------
+
+    def token(self) -> str | None:
+        """The requesting operator's access token, or None outside a request or once their session has ended."""
+        operator = current_operator()
+        return operator.token() if operator else None
+
+    def status(self) -> dict[str, Any]:
+        operator = current_operator()
+        return operator.status() if operator else self.no_session()
+
+    def client_roles(self) -> list[str]:
+        operator = current_operator()
+        return operator.client_roles() if operator else []
+
+    def data_roles(self) -> list[str]:
+        operator = current_operator()
+        return operator.data_roles() if operator else []
+
+    def may_write_data(self) -> bool:
+        operator = current_operator()
+        return operator.may_write_data() if operator else False
+
+    def data_rights(self) -> dict[str, Any] | None:
+        operator = current_operator()
+        return operator.data_rights() if operator else None
+
+    def company_id(self) -> str | None:
+        """The requesting operator's company; else, as for the shared dataspace connection outside a request, that of
+        the session used most recently that has one."""
+        operator = current_operator()
+        if operator is not None and (company := operator.company_id()):
+            return company
+        for session in reversed(self._sessions.values()):
+            if company := session.company_id():
+                return company
+        return None
+
+    # Sessions ---------------------------------------------------------------------------------------
+
+    def resolve(self, session_id: str | None) -> OperatorSession | None:
+        """The valid session with this identifier, now the most recently used one; None for any other."""
+        session = self._sessions.get(session_id) if session_id else None
+        if session is None or not session.valid:
+            return None
+        self._sessions.move_to_end(session.id)
+        return session
+
+    async def connect(self, username: str, password: str, replacing: str | None = None) -> OperatorSession:
+        """Signs an operator in, as a new session. `replacing` is the session this browser held, which ends, at the
+        backend and at the provider, once the new one is granted."""
         if not self.enabled:
             raise conflict("Sign-in is not enabled on this backend.")
-        grant = {"grant_type": "password", "username": username, "password": password}
-        async with self._changing:
-            try:
-                response = await self._post("token", grant)
-            except httpx.HTTPError:
-                raise unavailable("The identity provider could not be reached.") from None
-            if response.status_code in (400, 401):
-                _refuse_sign_in(response)
-            if response.status_code != 200:
-                raise unavailable(f"The identity provider answered HTTP {response.status_code}.")
-            try:
-                tokens = self._tokens_from(response)
-            except ValueError:
-                raise unavailable("The identity provider sent an unexpected answer.") from None
-            replaced = self._tokens
-            await self._stop_refresh()
-            self._tokens = tokens
-            self._task = asyncio.create_task(self._keep_fresh())
-            await self._end_at_provider(replaced)
-        await self._run_hooks()
-        return self.status()
+        tokens = await self._sign_in(username, password)
+        if replacing and (earlier := self._sessions.get(replacing)) is not None:
+            await self.end(earlier)
+        session = OperatorSession(self, tokens)
+        self._sessions[session.id] = session
+        session._start()
+        while len(self._sessions) > MAX_SESSIONS:
+            await self.end(next(iter(self._sessions.values())))
+        with acting_as(session):
+            await self._run_hooks()
+        return session
 
-    async def logout(self) -> None:
-        async with self._changing:
-            tokens, self._tokens = self._tokens, None
-            await self._stop_refresh()
+    async def logout(self, session: OperatorSession) -> None:
+        """Ends one operator's session, at the backend and at the provider. Other sessions go on."""
+        await self.end(session)
+
+    async def end(self, session: OperatorSession, at_provider: bool = True) -> None:
+        if self._sessions.get(session.id) is session:
+            del self._sessions[session.id]
+        async with session._changing:
+            if session.ended:
+                return
+            tokens, session._tokens = session._tokens, None
+            session._ended.set()
+        await session._stop_refresh()
+        if at_provider:
             await self._end_at_provider(tokens)
 
     async def close(self) -> None:
-        await self._stop_refresh()
+        """At shutdown: every session ends here; the provider ends them by itself."""
+        for session in list(self._sessions.values()):
+            await self.end(session, at_provider=False)
 
-    # Internals -------------------------------------------------------------
+    # The provider ---------------------------------------------------------------------------------------
+
+    async def _sign_in(self, username: str, password: str) -> _Tokens:
+        grant = {"grant_type": "password", "username": username, "password": password}
+        try:
+            response = await self._post("token", grant)
+        except httpx.HTTPError:
+            raise unavailable("The identity provider could not be reached.") from None
+        if response.status_code in (400, 401):
+            _refuse_sign_in(response)
+        if response.status_code != 200:
+            raise unavailable(f"The identity provider answered HTTP {response.status_code}.")
+        try:
+            return self._tokens_from(response)
+        except ValueError:
+            raise unavailable("The identity provider sent an unexpected answer.") from None
+
+    async def refresh(self, refresh_token: str) -> _Tokens | None:
+        """New tokens for a session, or None, after saying why without a value. Raises what the call raises."""
+        response = await self._post("token", {"grant_type": "refresh_token", "refresh_token": refresh_token})
+        if response.status_code != 200:
+            log.warning("Token refresh failed: HTTP %d.", response.status_code)
+            return None
+        return self._tokens_from(response)
 
     async def _post(self, endpoint: str, form: dict[str, str]) -> httpx.Response:
         s = self._s
@@ -258,7 +474,7 @@ class KeycloakSession:
             raise ValueError("unusable refresh token")
         if isinstance(expires_in, bool) or not isinstance(expires_in, int | float) or expires_in <= 0:
             raise ValueError("unusable expiry")
-        return _Tokens(access, refresh, self._clock() + expires_in)
+        return _Tokens(access, refresh, self.clock() + expires_in)
 
     async def _end_at_provider(self, tokens: _Tokens | None) -> None:
         """Tells the provider a session is over, if it can be told. The session has ended here either way."""
@@ -270,42 +486,6 @@ class KeycloakSession:
                 log.warning("The identity provider refused to end a session: HTTP %d.", response.status_code)
         except httpx.HTTPError as error:
             log.warning("The identity provider was not told about the sign-out (%s).", type(error).__name__)
-
-    async def _stop_refresh(self) -> None:
-        task, self._task = self._task, None
-        if task is not None and task is not asyncio.current_task():
-            task.cancel()
-            await asyncio.wait({task})
-
-    async def _keep_fresh(self) -> None:
-        failures = 0
-        while self._tokens is not None:
-            await asyncio.sleep(
-                max(1.0, self._tokens.expires_at - self._clock() - REFRESH_MARGIN_S) if not failures else self._retry_s
-            )
-            if await self._refresh():
-                failures = 0
-                continue
-            failures += 1
-            if failures >= MAX_REFRESH_FAILURES:
-                log.warning("The session ended: %d token refreshes failed in a row.", failures)
-                self._tokens = None
-
-    async def _refresh(self) -> bool:
-        async with self._changing:
-            if self._tokens is None:
-                return True  # signed out in the meantime
-            try:
-                response = await self._post(
-                    "token", {"grant_type": "refresh_token", "refresh_token": self._tokens.refresh or ""}
-                )
-                if response.status_code == 200:
-                    self._tokens = self._tokens_from(response)
-                    return True
-                log.warning("Token refresh failed: HTTP %d.", response.status_code)
-            except Exception as error:  # noqa: BLE001 - any failure counts towards ending the session
-                log.warning("Token refresh failed: %s.", type(error).__name__)
-            return False
 
     async def _run_hooks(self) -> None:
         for hook in self.on_sign_in:
