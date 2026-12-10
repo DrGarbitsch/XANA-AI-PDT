@@ -17,7 +17,7 @@
 import { afterEach, beforeEach, vi } from 'vitest'
 import { bindArea, DataError, OPERATIONS } from '../../src/data'
 import * as backend from '../../src/data/sources/backend'
-import { TIMEOUT_MS } from '../../src/data/sources/backend/http'
+import { onSessionRefused, request, TIMEOUT_MS } from '../../src/data/sources/backend/http'
 import * as entitiesModule from '../../src/data/sources/backend/entities'
 import { fromBackend, outboundFiles, toBackend } from '../../src/data/sources/backend/map'
 import { RECONNECT_DELAYS_MS } from '../../src/data/sources/backend/runs'
@@ -26,16 +26,19 @@ import * as mock from '../../src/data/sources/mock'
 /** A fake fetch answering from `routes` ("METHOD /path" → response); records each call. */
 function fakeFetch(routes = {}) {
   const calls = []
+  const inits = []
   const fn = vi.fn(async (url, init = {}) => {
     const { pathname, search } = new URL(url, 'http://ui.test')
     const key = `${init.method} ${pathname}`
     calls.push({ key, search, body: init.body === undefined ? undefined : JSON.parse(init.body) })
+    inits.push(init)
     const route = routes[key] ?? { status: 404, body: { error: { kind: 'not_found', message: `No route ${key}` } } }
     if (route.reject) throw route.reject
     const text = route.body === undefined ? '' : typeof route.body === 'string' ? route.body : JSON.stringify(route.body)
     return new Response(route.status === 204 ? null : text, { status: route.status ?? 200, headers: route.headers })
   })
   fn.calls = calls
+  fn.inits = inits
   vi.stubGlobal('fetch', fn)
   return fn
 }
@@ -217,6 +220,109 @@ describe('operations served by the backend', () => {
     expect(await system.getHealth()).toEqual({ overall: 'ok', checkedAt: '2026-11-05T10:00:00+00:00', checks: [{ id: 'memory', latencyMs: 3 }] })
     await system.getHealth({ fresh: true })
     expect(fetch.calls.map((c) => c.search)).toEqual(['', '?fresh=true'])
+  })
+})
+
+describe('the session cookie and the request header', () => {
+  const entities = bindArea('entities', backend.entities)
+
+  test.each(['GET', 'POST', 'PUT', 'PATCH', 'DELETE'])('%s sends the session cookie of this origin', async (method) => {
+    const fetch = fakeFetch({ [`${method} /api/x`]: { status: 204 } })
+    await request('t', method, '/api/x')
+    expect(fetch.inits[0].credentials).toBe('same-origin')
+  })
+
+  test.each(['POST', 'PUT', 'PATCH', 'DELETE'])('%s carries X-XANA-Request: 1', async (method) => {
+    const fetch = fakeFetch({ [`${method} /api/x`]: { status: 204 } })
+    await request('t', method, '/api/x', { body: { a: 1 } })
+    expect(fetch.inits[0].headers['X-XANA-Request']).toBe('1')
+  })
+
+  test.each(['GET', 'HEAD'])('%s, which changes nothing, goes without it', async (method) => {
+    const fetch = fakeFetch({ [`${method} /api/x`]: { status: 204 } })
+    await request('t', method, '/api/x')
+    expect(fetch.inits[0].headers['X-XANA-Request']).toBeUndefined()
+  })
+
+  test('the sign-in and the sign-out carry it, as every change does', async () => {
+    const fetch = fakeFetch({
+      'POST /api/auth/connect': { body: { valid: true, user: { username: 'op' } } },
+      'POST /api/auth/logout': { status: 204 },
+    })
+    await backend.session.signIn({ username: 'op', password: 'pw' })
+    await backend.session.signOut()
+    expect(fetch.inits.map((i) => [i.headers['X-XANA-Request'], i.credentials])).toEqual([['1', 'same-origin'], ['1', 'same-origin']])
+  })
+
+  test('a 401 from a route that needs a session tells whoever listens, a 401 of the sign-in does not', async () => {
+    const heard = vi.fn()
+    const stop = onSessionRefused(heard)
+    fakeFetch({
+      'GET /api/agent/runs': { status: 401, body: { error: { kind: 'unauthorized', message: 'Sign in first: this needs a valid session.' } } },
+      'POST /api/auth/connect': { status: 401, body: { error: { kind: 'unauthorized', message: 'Wrong.' } } },
+      'GET /api/incidents': { status: 404, body: { error: { kind: 'not_found', message: 'No.' } } },
+    })
+    await expect(runs.listActiveRuns()).rejects.toMatchObject({ kind: 'unauthorized' })
+    expect(heard).toHaveBeenCalledTimes(1)
+    await expect(backend.session.signIn({ username: 'a', password: 'b' })).rejects.toMatchObject({ kind: 'unauthorized' })
+    await expect(incidents.listIncidents({})).rejects.toMatchObject({ kind: 'not_found' })
+    expect(heard).toHaveBeenCalledTimes(1)
+    stop()
+    await runs.listActiveRuns().catch(() => {})
+    expect(heard).toHaveBeenCalledTimes(1)
+  })
+
+  test('a missing request header arrives as a refusal, not as an outage', async () => {
+    fakeFetch({ 'POST /api/agent/run': { status: 403, body: { error: { kind: 'forbidden', message: 'A change needs the request header X-XANA-Request: 1, which the UI sends.' } } } })
+    await expect(runs.startRun({ machineId: 'm', issue: 'i' })).rejects.toMatchObject({ kind: 'unauthorized', message: expect.stringContaining('X-XANA-Request') })
+  })
+
+  describe('streams', () => {
+    class Socket {
+      static last = null
+      constructor(url) { this.url = url; Socket.last = this }
+      close() {}
+      receive(message) { this.onmessage?.({ data: JSON.stringify(message) }) }
+    }
+    beforeEach(() => vi.stubGlobal('WebSocket', Socket))
+
+    test('live updates closed for an ended session (4401) end as unauthorized and tell whoever listens', () => {
+      const heard = vi.fn()
+      const stop = onSessionRefused(heard)
+      const events = []
+      entities.subscribeEntities({}, (e) => events.push(e))
+      Socket.last.onclose({ code: 4401 })
+      stop()
+      expect(events).toEqual([{ type: 'error', error: expect.objectContaining({ kind: 'unauthorized' }) }])
+      expect(heard).toHaveBeenCalledTimes(1)
+    })
+
+    test('live updates refused for want of a read role say so, naming the roles', () => {
+      const heard = vi.fn()
+      const stop = onSessionRefused(heard)
+      const events = []
+      entities.subscribeEntities({}, (e) => events.push(e))
+      const message = 'Live updates need Factory-Admin or Factory-Reader on client scorpio.'
+      Socket.last.receive({ type: 'error', error: { kind: 'unauthorized', message } })
+      Socket.last.onclose({ code: 4403 })
+      stop()
+      expect(events).toEqual([{ type: 'error', error: expect.objectContaining({ kind: 'unauthorized', message }) }])
+      expect(heard).not.toHaveBeenCalled()
+    })
+
+    test('a run stream closed for an ended session (4401) ends as unauthorized, without reconnecting', () => {
+      const heard = vi.fn()
+      const stop = onSessionRefused(heard)
+      const events = []
+      backend.runs.subscribeRun('r1', (e) => events.push(e))
+      const first = Socket.last
+      first.receive({ type: 'snapshot', run: { run_id: 'r1', status: 'running', steps: [] } })
+      first.onclose({ code: 4401 })
+      stop()
+      expect(events.at(-1)).toEqual({ type: 'error', error: expect.objectContaining({ kind: 'unauthorized' }) })
+      expect(Socket.last).toBe(first)
+      expect(heard).toHaveBeenCalledTimes(1)
+    })
   })
 })
 

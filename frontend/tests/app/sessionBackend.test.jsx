@@ -15,8 +15,12 @@
 //
 
 import { render, screen, waitFor, act } from '@testing-library/react'
-import { afterEach, vi } from 'vitest'
+import userEvent from '@testing-library/user-event'
+import { useState } from 'react'
+import { afterEach, beforeEach, vi } from 'vitest'
 import { SessionGate, useSession } from '../../src/app/session'
+// The backend's own areas, on the same HTTP layer as the session gate's.
+import { runs, system } from '../../src/data/sources/backend'
 
 // The real session gate on the backend's session area, with only `fetch` replaced.
 vi.mock('../../src/data', async (original) => {
@@ -93,4 +97,99 @@ test('a stopped backend opens the app, is found again, and then later failures d
   backend(signInOn)
   expect(await screen.findByLabelText('Username')).toBeVisible()
   again.unmount()
+})
+
+describe('a request refused for want of a session', () => {
+  const NO_SESSION_ANSWER = { error: { kind: 'unauthorized', message: 'Sign in first: this needs a valid session.' } }
+  const json = (body, code = 200) => new Response(JSON.stringify(body), { status: code, headers: { 'Content-Type': 'application/json' } })
+
+  /** A backend whose session the test ends; records every call. */
+  function sessionBackend() {
+    const state = { valid: true, calls: [] }
+    vi.stubGlobal('fetch', vi.fn(async (url, init = {}) => {
+      const path = new URL(url, 'http://ui.test').pathname
+      state.calls.push({ method: init.method, path, header: init.headers?.['X-XANA-Request'], credentials: init.credentials })
+      if (path === '/api/auth/config') return json({ enabled: true, provider: 'Keycloak' })
+      if (path === '/api/auth/status') return json(state.valid ? status() : NO_SESSION)
+      if (path === '/api/auth/connect') { state.valid = true; return json(status()) }
+      if (path === '/api/auth/logout') { state.valid = false; return new Response(null, { status: 204 }) }
+      if (path === '/api/ngsi/contexts') return json({ error: { kind: 'unauthorized', message: 'Needs Factory-Admin on client scorpio.' } }, 401)
+      return state.valid ? json([]) : json(NO_SESSION_ANSWER, 401)
+    }))
+    return state
+  }
+
+  function Screen() {
+    const { signOut } = useSession()
+    const [result, setResult] = useState('')
+    const run = (op) => op().then(() => setResult('loaded'), (e) => setResult(`refused: ${e.message}`))
+    return (
+      <div>
+        <p>App open at {window.location.pathname}</p>
+        <button type="button" onClick={() => run(() => runs.listActiveRuns())}>Load runs</button>
+        <button type="button" onClick={() => run(() => system.allowContext('https://example.org/c.jsonld'))}>Allow context</button>
+        <button type="button" onClick={signOut}>Sign out</button>
+        <p>{result}</p>
+      </div>
+    )
+  }
+
+  // No periodic check: only the refused request can send the operator to sign-in.
+  const open = () => render(<SessionGate checkIntervalMs={0}><Screen /></SessionGate>)
+  const statusChecks = (state) => state.calls.filter((c) => c.path === '/api/auth/status').length
+
+  beforeEach(() => window.history.pushState({}, '', '/alerts'))
+  afterEach(() => window.history.pushState({}, '', '/'))
+
+  test('a 401 shows the sign-in screen at once, and signing in returns to the same screen', async () => {
+    const state = sessionBackend()
+    const user = userEvent.setup()
+    open()
+    expect(await screen.findByText('App open at /alerts')).toBeVisible()
+
+    state.valid = false // e.g. the backend restarted
+    await user.click(screen.getByRole('button', { name: 'Load runs' }))
+    expect(await screen.findByLabelText('Username')).toBeVisible()
+
+    await user.type(screen.getByLabelText('Username'), 'op')
+    await user.type(screen.getByLabelText('Password'), 'pw')
+    await user.click(screen.getByRole('button', { name: 'Sign in' }))
+    expect(await screen.findByText('App open at /alerts')).toBeVisible()
+  })
+
+  test('a 401 that refuses a role keeps the operator signed in, with the reason', async () => {
+    const state = sessionBackend()
+    const user = userEvent.setup()
+    open()
+    await screen.findByText('App open at /alerts')
+    const before = statusChecks(state)
+    await user.click(screen.getByRole('button', { name: 'Allow context' }))
+    expect(await screen.findByText('refused: Needs Factory-Admin on client scorpio.')).toBeVisible()
+    await waitFor(() => expect(statusChecks(state)).toBe(before + 1))
+    await wait(30)
+    expect(screen.queryByLabelText('Username')).not.toBeInTheDocument()
+  })
+
+  test('several refused requests at once check the session once', async () => {
+    const state = sessionBackend()
+    open()
+    await screen.findByText('App open at /alerts')
+    state.valid = false
+    const before = statusChecks(state)
+    await act(async () => { await Promise.allSettled([runs.listActiveRuns(), runs.listActiveRuns(), runs.listActiveRuns()]) })
+    expect(await screen.findByLabelText('Username')).toBeVisible()
+    expect(statusChecks(state) - before).toBe(1)
+  })
+
+  test('signing out ends this browser\'s session only: one sign-out, with the cookie and the header', async () => {
+    const state = sessionBackend()
+    const user = userEvent.setup()
+    open()
+    await screen.findByText('App open at /alerts')
+    await user.click(screen.getByRole('button', { name: 'Sign out' }))
+    expect(await screen.findByLabelText('Username')).toBeVisible()
+    expect(state.calls.filter((c) => c.path === '/api/auth/logout')).toEqual([
+      { method: 'POST', path: '/api/auth/logout', header: '1', credentials: 'same-origin' },
+    ])
+  })
 })
