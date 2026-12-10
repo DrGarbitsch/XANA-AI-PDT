@@ -30,7 +30,7 @@ Coverage of the changed backend and frontend code stays above 80 %; each group l
 ## 4. Local environment, chart and documents
 
 - [x] 4.1 Development realm (`backend/keycloak/realm-iff.json`): a second operator with Factory-Reader only, and the `xana-events` service account with `scorpio` Factory-Reader; verify by signing in as both against the compose `auth` profile and seeing live updates arrive with nobody signed in
-- [ ] 4.2 Chart: activate the `keycloak-client-secret-xana` lookup, default `KEYCLOAK_SERVICE_CLIENT_ID=xana` when the Secret is found, `NOTES` when it isn't; verify with `helmfile -e default template` with `KUBECONFIG=/dev/null`, and with a rendered lookup present and absent
+- [x] 4.2 Chart: activate the `keycloak-client-secret-xana` lookup, default `KEYCLOAK_SERVICE_CLIENT_ID=xana` when the Secret is found, `NOTES` when it isn't; verify with `helmfile -e default template` with `KUBECONFIG=/dev/null`, and with a rendered lookup present and absent
 - [x] 4.3 Update `architecture.md` (Sign-in paragraph, machine events identity, API table, live updates) and the backend and helm READMEs (sessions, the header, restarts, how a script signs in, the service client); verify by review against the delta specs
 
 ## 5. End-to-end verification
