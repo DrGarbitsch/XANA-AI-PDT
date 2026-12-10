@@ -107,6 +107,35 @@
           "value": "operator"
         }
       ]
+    },
+    {
+      "username": "reader",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Sample",
+      "lastName": "Reader",
+      "email": "reader@example.org",
+      "clientRoles": {
+        "scorpio": [
+          "Factory-Reader"
+        ]
+      },
+      "credentials": [
+        {
+          "type": "password",
+          "value": "reader"
+        }
+      ]
+    },
+    {
+      "username": "service-account-xana-events",
+      "enabled": true,
+      "serviceAccountClientId": "xana-events",
+      "clientRoles": {
+        "scorpio": [
+          "Factory-Reader"
+        ]
+      }
     }
   ]
 }
