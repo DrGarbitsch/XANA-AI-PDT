@@ -889,11 +889,13 @@ def test_health_route_never_holds_the_endpoint():
 SERVICE = {"keycloak_service_client_id": "xana", "keycloak_service_client_secret": "service-secret"}
 
 
-def signed_in_app(realm=None, **settings):
+def signed_in_app(realm=None, retry_s=None, **settings):
     from tests.session_support import URL, Realm
 
     configured = make_settings(keycloak_url=URL, keycloak_client_id="scorpio", llm_provider="scripted", **settings)
-    return create_app(configured, session=KeycloakSession(configured, transport=httpx.MockTransport(realm or Realm())))
+    retry = {"retry_s": retry_s} if retry_s is not None else {}
+    sessions = KeycloakSession(configured, transport=httpx.MockTransport(realm or Realm()), **retry)
+    return create_app(configured, session=sessions)
 
 
 def sign_in(client, name):
@@ -973,17 +975,58 @@ def test_a_sign_out_closes_only_that_operators_stream():
                 assert _next_change(bobs)["entity_id"] == "urn:b"
 
 
-async def test_a_session_ended_by_failed_refreshes_closes_its_stream():
-    from tests.session_support import Realm, store
+def _streams_of(client, alice, bob):
+    client.cookies.clear()
+    client.cookies.set("xana_session", alice)
+    alices = client.websocket_connect("/api/ngsi/ws")
+    client.cookies.clear()
+    client.cookies.set("xana_session", bob)
+    bobs = client.websocket_connect("/api/ngsi/ws")
+    return alices, bobs
 
-    realm = Realm(expires_in=61)
-    sessions = store(realm)
-    alice = await sessions.connect("alice", "alice-pw")
-    realm.failing.add("alice")
-    ended = asyncio.ensure_future(alice.wait_ended())
-    await asyncio.wait_for(ended, 5)
-    assert alice.token() is None
-    await sessions.close()
+
+def _closed_while_the_other_goes_on(app, alices, bobs, end):
+    app.state.live.deliver(notification("urn:a"))
+    assert _next_change(alices)["entity_id"] == "urn:a"
+    assert _next_change(bobs)["entity_id"] == "urn:a"
+    end()
+    with pytest.raises(WebSocketDisconnect) as closed:
+        _next_change(alices)
+    assert closed.value.code == ngsi.SESSION_ENDED_CODE == 4401
+    app.state.live.deliver(notification("urn:b"))
+    assert _next_change(bobs)["entity_id"] == "urn:b"
+
+
+def test_a_session_ended_by_failed_refreshes_closes_its_stream():
+    from tests.session_support import ADMIN, READER, Realm
+
+    # A token for 61 s is refreshed after a second; alice's refreshes then fail five times in a row.
+    realm = Realm(expires_in=61, alice=ADMIN, bob=READER)
+    app = signed_in_app(realm, retry_s=0.01, **SERVICE)
+    with TestClient(app) as client:
+        alices, bobs = _streams_of(client, sign_in(client, "alice"), sign_in(client, "bob"))
+        with alices as alices, bobs as bobs:
+            _closed_while_the_other_goes_on(app, alices, bobs, lambda: realm.failing.add("alice"))
+        assert realm.refreshes("alice") >= 5
+        assert app.state.session.count == 1
+
+
+def test_a_session_ended_by_the_limit_on_sessions_closes_its_stream():
+    from app.auth import MAX_SESSIONS
+    from tests.session_support import ADMIN, READER, Realm
+
+    app = signed_in_app(Realm(alice=ADMIN, bob=READER, carol=READER), **SERVICE)
+    with TestClient(app) as client:
+        alice, bob = sign_in(client, "alice"), sign_in(client, "bob")
+        alices, bobs = _streams_of(client, alice, bob)  # alice's is the session used least recently
+
+        def sign_in_up_to_the_limit():
+            for _ in range(MAX_SESSIONS - 1):
+                sign_in(client, "carol")
+            assert app.state.session.count == MAX_SESSIONS == 200
+
+        with alices as alices, bobs as bobs:
+            _closed_while_the_other_goes_on(app, alices, bobs, sign_in_up_to_the_limit)
 
 
 def test_without_a_service_client_live_updates_are_not_configured_whoever_signs_in():
