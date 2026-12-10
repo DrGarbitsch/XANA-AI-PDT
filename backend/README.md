@@ -90,7 +90,7 @@ Data and models are kept in Docker volumes between runs. `docker compose -f back
 
 **With OpenVINO Model Server or another OpenAI-compatible server:** set `LLM_PROVIDER=openai`, `OPENAI_BASE_URL` (for OpenVINO Model Server, its `/v3` address), `LLM_MODEL`, and optionally `LLM_PROVIDER_NAME=OpenVINO`. An API key is needed only if the server asks for one.
 
-**With sign-in:** `KEYCLOAK_URL=http://keycloak:8080 docker compose -f backend/compose.yaml --profile auth up --build`. Sign in as `operator` with password `operator` (`Factory-Admin`), or as `reader` with password `reader` (`Factory-Reader` only), also at once in two browsers. The realm in `keycloak/` is for development only; its `xana-events` service account holds `Factory-Reader` and `Subscriber` on `scorpio`, as the platform's `xana`, so with `KEYCLOAK_SERVICE_CLIENT_ID=xana-events` and `KEYCLOAK_SERVICE_CLIENT_SECRET=local-development-only-secret` live updates and machine events run with nobody signed in.
+**With sign-in:** `KEYCLOAK_URL=http://keycloak:8080 docker compose -f backend/compose.yaml --profile auth up --build`. Sign in as `operator` with password `operator` (`Factory-Admin`), or as `reader` with password `reader` (`Factory-Reader` only), also at once in two browsers. The realm in `keycloak/` is for development only; its `xana-events` service account holds `Factory-Reader` and `Subscriber` on `scorpio`, as the platform's `xana`, so with `KEYCLOAK_SERVICE_CLIENT_ID=xana-events` and `KEYCLOAK_SERVICE_CLIENT_SECRET=local-development-only-secret` live updates and machine events run with nobody signed in. For [user management](#user-management), set `KEYCLOAK_USER_ADMIN_CLIENT_ID=xana-user-admin` and `KEYCLOAK_USER_ADMIN_CLIENT_SECRET=local-development-only-user-admin-secret`, and sign in as `tenant-admin` with password `tenant-admin`, a tenant superuser without data rights. The realm's `xana-user-admin` service account holds exactly `realm-management` `view-users`, `query-users`, `manage-users`, `view-clients` and `view-realm`, and the realm has the realm roles `Tenant-Admin` and `kms-admin` and a client `fuseki` with `Factory-Admin` and `Factory-Reader`, as the platform.
 
 **With the explorer's history and time-shift:** add `--profile history`, which starts PostgREST (v12, as on the platform) on the sample history. An existing database gains the platform's columns when the sample data loads. To refuse requests without a token, as the platform does, set `XANA_PGREST_ANON_ROLE=` and use the `auth` profile too, with `KEYCLOAK_URL=http://keycloak:8080`.
 
@@ -130,7 +130,7 @@ Fields are snake_case. A refused request answers `{"error": {"kind", "message"}}
 | `/api/config` | GET | Service addresses, read-only, with passwords masked: `[{key, label, value, deployment_value, changed, editable}]`. They are set at deployment, and no route takes an address from a browser |
 | `/api/auth/config` | GET | `{enabled, provider}`: whether sign-in is on |
 | `/api/auth/connect` | POST `{username, password}` | Sign in; answers the session and sets the cookie `xana_session`, ending this browser's earlier session. `unauthorized` (401) for wrong credentials, `unavailable` if the provider can't be reached, `conflict` if sign-in is off |
-| `/api/auth/status` | GET | The caller's own session: `{valid, user, factory_id, company_id, token_expires_in_s, may_read_data, read_role, may_write_data, write_role}`; not valid without a session cookie |
+| `/api/auth/status` | GET | The caller's own session: `{valid, user, factory_id, company_id, token_expires_in_s, may_read_data, read_role, may_write_data, write_role, may_manage_users, manage_users_role}`; not valid without a session cookie. `may_manage_users` is true only for the realm role `TENANT_ADMIN_ROLE` |
 | `/api/auth/logout` | POST | Ends the caller's session only, at Keycloak too, and clears the cookie; 204 |
 | `/api/agent/run` | POST `{machine_id, issue}` | Start a run; answers 202 `{run_id}` before the first step. `machine_id` may be a short name such as `laser-cutter-01` |
 | `/api/agent/runs` | GET | Runs that are not archived, newest first. Each has `source`: `operator`, `ngsi` or `alert` |
@@ -167,6 +167,13 @@ Fields are snake_case. A refused request answers `{"error": {"kind", "message"}}
 | `/api/alerta/environments`, `services` | GET | Names |
 | `/api/alerta/config` | GET | `{refresh_interval_s}` |
 | `/api/ngsi/subscription-health` | GET | `{status, state, detail, expires_at, delivery}` of live updates |
+| `/api/users` | GET `?first&max&search` | [User management](#user-management): `{configured, reason, roleSets: [{id, name, roles: [{client, role, label}]}], users: [{id, username, firstName, lastName, email, enabled, passwordChangePending, tenantAdmin, roleSets: {<set id>: {state, missing}}}], first, max, total, more}`. `max` is 1 to 100, default 25; `state` is `held`, `partial` or `none`, `missing` the labels of the roles missing. Off: `configured: false` and `reason` |
+| `/api/users` | POST `{username, firstName, lastName, email, roleSets}` | Creates an enabled user; 201 `{user, temporaryPassword}`. All four fields are required; `roleSets` are ids: `factory-admin`, `factory-reader`, `kms-deployer` |
+| `/api/users/{id}/roles` | PUT `{roleSets}` | Makes the user hold exactly these role sets; other roles stay. `{user}` |
+| `/api/users/{id}/disable`, `/enable` | POST | Disables (ending the user's sessions) or enables; `{user}` |
+| `/api/users/{id}/reset-password` | POST | A new temporary password, ending the user's sessions; `{user, temporaryPassword}` |
+| `/api/users/{id}` | DELETE `{confirm}` | Deletes the user when `confirm` is its username; 204 |
+| `/api/users/actions` | GET | `{actions: [{at, operatorId, operatorUsername, action, targetId, targetUsername, setsBefore, setsAfter, outcome, message}], detail}`, the latest 50, newest first |
 | `/events/ngsi` | POST | A notification of the context broker. Needs the webhook secret. 202 `{accepted, ignored}`; `unauthorized`, `invalid`, or 503 with the queue full |
 | `/events/alert` | POST | An Alerta alert or `{machine_id, issue}`. As above |
 | `/ws/run/{run_id}` | WebSocket | `snapshot` first, then `step` and `status` events; `keepalive` every 20 s while quiet; `error` and close code 4404 for an unknown or archived run; with sign-in on, refused without a session (4401) |
@@ -218,6 +225,15 @@ To check sign-in in a browser, run `XANA_E2E_SIGNIN=1 XANA_E2E_BACKEND=1 npx pla
 - The password grant: the password crosses the network to the backend, so serve the UI over TLS. Tokens are only read, not checked for a signature, as the backend fetched them itself (`gh-21-keycloak-sign-in`, "Other decisions").
 - A round of a run whose operator's session has ended (sign-out, failed refreshes or a restart) carries no token. A broker that requires one refuses it, and the run shows the source as unavailable; another operator can continue the run.
 - All operators see all runs, incidents and conversations; there is no ownership per operator.
+
+## User management
+
+A **tenant superuser**, an operator with the realm role `TENANT_ADMIN_ROLE` (default `Tenant-Admin`), manages the human users of the platform's realm under `/api/users` (the tenant is the realm). Only the realm role counts, never a client role of that name, and it gives no right on the factory's data. The backend calls Keycloak's admin API as the service account of a confidential client of its own, and on for that only when sign-in is on and both of its settings are set:
+
+- `KEYCLOAK_USER_ADMIN_CLIENT_ID`, `KEYCLOAK_USER_ADMIN_CLIENT_SECRET`: set together, and only with `KEYCLOAK_URL`, or the backend doesn't start. On the platform the client is `xana-user-admin` (DigitalTwin, `keycloak-xana-user-management`); its service account holds `realm-management` `view-users`, `query-users`, `manage-users`, `view-clients` and `view-realm`, never `realm-admin`. Its token is kept in memory until 30 seconds before it runs out, and neither it nor the secret is in a response, log line or error.
+- `TENANT_ADMIN_ROLE` (default `Tenant-Admin`) and `KEYCLOAK_FUSEKI_CLIENT_ID` (default `fuseki`), the knowledge base's client.
+
+The role sets, the only roles XANA assigns: **Factory-Admin** (`factory-admin`): client role `Factory-Admin` on `KEYCLOAK_CLIENT_ID` and on `KEYCLOAK_FUSEKI_CLIENT_ID`; **Factory-Reader** (`factory-reader`): `Factory-Reader` on both; **KMS deployer** (`kms-deployer`): the realm role `KMS_ADMIN_ROLE`. Anything else is refused as `invalid`, whatever Keycloak would allow. The checks, in their order: no session, 401; not a tenant superuser, `unauthorized`, and Keycloak is asked nothing; user management off, `conflict` (`GET /api/users` answers `configured: false` with the reason); an unknown role set, `invalid`; a service account, `not_found` (they are not listed); a tenant superuser or the caller, `conflict` ("Tenant superusers are managed by the installer."). A new user's temporary password is 20 letters and digits from `secrets`, in the answer only, and must be changed at the first sign-in. Every change and refusal of a change is recorded as a log line `user_admin {json}` and a row of `user_admin_actions` (migration `012`), never with a password or token.
 
 ## Data Explorer
 
