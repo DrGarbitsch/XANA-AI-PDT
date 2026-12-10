@@ -72,6 +72,8 @@ timescaleEntityTable: entities
 # Realms, clients and the data model.
 keycloakRealm: iff                      # the platform's realm
 keycloakClientId: scorpio               # the platform's client operators sign in with
+keycloakFusekiClientId: fuseki          # the knowledge base's client; user management's role sets use its roles too
+tenantAdminRole: Tenant-Admin           # the realm role of a tenant superuser, who manages users in XANA
 gatewayKeycloakRealm: dataspace         # the dataspace's realm
 dataSharingPolicy: minimal              # minimal, adjacent or timeseries
 fusekiDataset: iff
@@ -132,6 +134,13 @@ factoryId: ""
 #   If empty: xana, the platform's client, when apply finds its Secret keycloak-client-secret-xana in
 #             platformNamespace; else machine events and live updates are off under sign-in, as NOTES says.
 keycloakServiceClientId: ""
+
+# User management: the Keycloak client whose service account manages the realm's users for a tenant superuser
+# (realm role tenantAdminRole). The platform creates xana-user-admin (DigitalTwin). Needs keycloakUrl, and
+# KEYCLOAK_USER_ADMIN_CLIENT_SECRET (Section 3).
+#   Example:  xana-user-admin
+#   If empty: user management is off; nothing is looked up for it. With keycloakUrl empty it is off too.
+keycloakUserAdminClientId: ""
 
 # The language model: ollama, openai (also OpenVINO and other OpenAI-compatible servers), anthropic or scripted.
 #   Example:  openai
@@ -231,6 +240,14 @@ eventWebhookSecret: ""
 #             platform's client xana, whose ID is then the default.
 keycloakServiceClientSecret: ""
 
+# KEYCLOAK_USER_ADMIN_CLIENT_SECRET
+#   For:      the user management client, which creates users and assigns XANA's role sets.
+#   Required: with keycloakUserAdminClientId.
+#   Get:      that client's Credentials tab in Keycloak.
+#   Read:     else from key CLIENT_SECRET of Secret keycloak-client-secret-xana-user-admin in platformNamespace,
+#             only with keycloakUserAdminClientId and keycloakUrl set.
+keycloakUserAdminClientSecret: ""
+
 # SETTINGS_ENCRYPTION_KEY
 #   For:      encrypting the dataspace client secret that operators enter, in the database. Keep it: a new
 #             key makes the stored secret unreadable.
@@ -303,6 +320,8 @@ secretLookups:
   - { variable: ALERTA_API_KEY, secret: alerta, key: alerta-admin-key, namespace: $platformNamespace }
   # The platform's service client xana (DigitalTwin creates it); found, keycloakServiceClientId defaults to xana:
   - { variable: KEYCLOAK_SERVICE_CLIENT_SECRET, secret: keycloak-client-secret-xana, key: CLIENT_SECRET, namespace: $platformNamespace }
+  # The platform's user management client xana-user-admin; read only with keycloakUserAdminClientId and keycloakUrl:
+  - { variable: KEYCLOAK_USER_ADMIN_CLIENT_SECRET, secret: keycloak-client-secret-xana-user-admin, key: CLIENT_SECRET, namespace: $platformNamespace }
   # XANA's own Secret, xana-pdt-credentials, in namespace (xana-pdt). Create it there (see README.md):
   - { variable: EVENT_WEBHOOK_SECRET, secret: xana-pdt-credentials, key: EVENT_WEBHOOK_SECRET, namespace: $namespace }
   - { variable: SETTINGS_ENCRYPTION_KEY, secret: xana-pdt-credentials, key: SETTINGS_ENCRYPTION_KEY, namespace: $namespace }

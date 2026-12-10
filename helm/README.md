@@ -199,6 +199,9 @@ Every key is in `environment/default.yaml`, in its section. Each setting becomes
 | `keycloakClientId` | `KEYCLOAK_CLIENT_ID` | `scorpio` |
 | `factoryId` | `FACTORY_ID` | |
 | `keycloakServiceClientId` | `KEYCLOAK_SERVICE_CLIENT_ID` | `xana` when `keycloakUrl` is set and `KEYCLOAK_SERVICE_CLIENT_SECRET` is found |
+| `keycloakUserAdminClientId` | `KEYCLOAK_USER_ADMIN_CLIENT_ID` | empty: user management off; passed only with `keycloakUrl` set. On the platform: `xana-user-admin` |
+| `tenantAdminRole` | `TENANT_ADMIN_ROLE` | `Tenant-Admin`, a realm role |
+| `keycloakFusekiClientId` | `KEYCLOAK_FUSEKI_CLIENT_ID` | `fuseki` |
 | `ngsiUrl` | `NGSI_URL` | `http://scorpio-all-in-one-runner.iff.svc.cluster.local:9090` |
 | `ngsiTenant` | `NGSI_TENANT` | |
 | `ngsiContextUrl` | `NGSI_CONTEXT_URL` | |
@@ -364,6 +367,7 @@ The backend's secrets go into a Secret the chart creates, never a ConfigMap. Eac
 | `alertaApiKey` | `ALERTA_API_KEY` | for the alerts screen |
 | `eventWebhookSecret` | `EVENT_WEBHOOK_SECRET` | with `callbackBaseUrl`, which is filled in |
 | `keycloakServiceClientSecret` | `KEYCLOAK_SERVICE_CLIENT_SECRET` | with `keycloakServiceClientId` |
+| `keycloakUserAdminClientSecret` | `KEYCLOAK_USER_ADMIN_CLIENT_SECRET` | with `keycloakUserAdminClientId`; left out without it or without `keycloakUrl` |
 | `settingsEncryptionKey` | `SETTINGS_ENCRYPTION_KEY` | with `gatewayUrl` |
 | `gatewayClientSecret` | `GATEWAY_CLIENT_SECRET` | never; else the operator enters it |
 | `langfusePublicKey`, `langfuseSecretKey` | `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY` | together, for traces |
@@ -392,6 +396,7 @@ A `namespace` is `$namespace` (XANA's own, the release's namespace, `xana-pdt`),
 | `xana-pdt-credentials` | XANA's own | `$namespace` (`xana-pdt`) | `EVENT_WEBHOOK_SECRET`, `SETTINGS_ENCRYPTION_KEY`, `GATEWAY_CLIENT_SECRET`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, by variable name |
 | `alerta` | the platform's | `$platformNamespace` (`iff`) | `ALERTA_API_KEY` (key `alerta-admin-key`) |
 | `keycloak-client-secret-xana` | the platform's | `$platformNamespace` | `KEYCLOAK_SERVICE_CLIENT_SECRET` (key `CLIENT_SECRET`), of the platform's client `xana`; found, with `keycloakUrl` set and no `keycloakServiceClientId`, the ID is `xana` |
+| `keycloak-client-secret-xana-user-admin` | the platform's | `$platformNamespace` | `KEYCLOAK_USER_ADMIN_CLIENT_SECRET` (key `CLIENT_SECRET`), of the platform's user management client `xana-user-admin`; read only with `keycloakUserAdminClientId` and `keycloakUrl` set |
 | `ngb.acid-cluster.credentials` (`databaseCredentialsSecret`) | the platform's | `databaseCredentialsNamespace`, default `$platformNamespace` | `DATABASE_USERNAME`, `DATABASE_PASSWORD`; `$namespace` reads a copy kept in `xana-pdt` |
 
 So changing `namespace`, `platformNamespace` or `databaseCredentialsNamespace` moves the matching lookups. A lookup that finds nothing leaves the variable unset; that stops `apply` only if something needs it, naming the Secret it read. `NOTES` after `apply` lists what was read and what wasn't.
@@ -417,6 +422,7 @@ The checks the backend makes when it starts are made by the chart when deploying
 - `gatewayUrl` needs `SETTINGS_ENCRYPTION_KEY`, which has to be a Fernet key (the message gives the command), and `gatewayKeycloakUrl`;
 - `callbackBaseUrl` needs `EVENT_WEBHOOK_SECRET` (`openssl rand -hex 32`; or empty `callbackBaseUrl` for no machine events);
 - `keycloakServiceClientId` and `KEYCLOAK_SERVICE_CLIENT_SECRET` go together (a secret alone, with `keycloakUrl`, takes the ID `xana`), and the ID needs `keycloakUrl`;
+- `keycloakUserAdminClientId` and `KEYCLOAK_USER_ADMIN_CLIENT_SECRET` go together: the ID without a secret given or found stops the render;
 - the two Langfuse keys go together, and `LANGFUSE_HOST` and `LANGFUSE_BASE_URL` must name the same address;
 - `llmProvider: anthropic` needs `ANTHROPIC_API_KEY`; `llmProvider: openai` needs `OPENAI_API_KEY` or `openaiBaseUrl`;
 - `alertaUrl` ends in `/api`; `fusekiDataset` and the table names are plain names; the API keys and `EVENT_WEBHOOK_SECRET` have no spaces.
@@ -425,14 +431,14 @@ The checks the backend makes when it starts are made by the chart when deploying
 
 ### The cluster-secrets helper
 
-**`envs/iff-cluster.sh`** is no longer needed, as the chart reads the same Secrets when deploying; it still works, and what it exports counts as the shell. Sourced from bash, it reads them with `kubectl` and exports them: from the platform's namespace, `IFF_NAMESPACE` (default `iff`), `ALERTA_API_KEY` from Secret `alerta` (key `alerta-admin-key`), `KEYCLOAK_SERVICE_CLIENT_SECRET` from `keycloak-client-secret-xana` (key `CLIENT_SECRET`), and `DATABASE_USERNAME` and `DATABASE_PASSWORD` from the operator's Secret `ngb.acid-cluster.credentials` (keys `username` and `password`); and from XANA's namespace, `XANA_NAMESPACE` (default `xana-pdt`), the others from `xana-pdt-credentials`, by variable name. It prints both namespaces. A namespace it can't read has its variables reported as not found; only when it can read neither does the `source` fail.
+**`envs/iff-cluster.sh`** is no longer needed, as the chart reads the same Secrets when deploying; it still works, and what it exports counts as the shell. Sourced from bash, it reads them with `kubectl` and exports them: from the platform's namespace, `IFF_NAMESPACE` (default `iff`), `ALERTA_API_KEY` from Secret `alerta` (key `alerta-admin-key`), `KEYCLOAK_SERVICE_CLIENT_SECRET` from `keycloak-client-secret-xana` (key `CLIENT_SECRET`), `KEYCLOAK_USER_ADMIN_CLIENT_SECRET` from `keycloak-client-secret-xana-user-admin` (key `CLIENT_SECRET`; used only with `keycloakUserAdminClientId`), and `DATABASE_USERNAME` and `DATABASE_PASSWORD` from the operator's Secret `ngb.acid-cluster.credentials` (keys `username` and `password`); and from XANA's namespace, `XANA_NAMESPACE` (default `xana-pdt`), the others from `xana-pdt-credentials`, by variable name. It prints both namespaces. A namespace it can't read has its variables reported as not found; only when it can read neither does the `source` fail.
 
 - It prints the kube context it reads from, so you can check it is the cluster you mean, and only variable names, never a value. It writes no file.
 - A variable already set and not empty is kept, and exported if it wasn't, so `helmfile` sees it. If it differs from the cluster's value, it says so, without printing either.
 - A missing Secret or key is reported by name and skipped.
 - Without `kubectl`, or when it can't read the namespace's Secrets, it exports nothing and the `source` fails with status 1. Under `set -e` that ends the shell; `source envs/iff-cluster.sh || true` goes on regardless.
 - It needs bash. In zsh or another shell it stops with a message and exports nothing; run `bash`, then source it there.
-- `XANA_NAMESPACE`, `IFF_NAMESPACE`, `IFF_ALERTA_SECRET`, `IFF_KEYCLOAK_CLIENT_SECRET`, `IFF_XANA_SECRET` and `IFF_DATABASE_SECRET` change the namespaces and Secret names. `XANA_NAMESPACE` is not one of the earlier names the render refuses.
+- `XANA_NAMESPACE`, `IFF_NAMESPACE`, `IFF_ALERTA_SECRET`, `IFF_KEYCLOAK_CLIENT_SECRET`, `IFF_KEYCLOAK_USER_ADMIN_SECRET`, `IFF_XANA_SECRET` and `IFF_DATABASE_SECRET` change the namespaces and Secret names. `XANA_NAMESPACE` is not one of the earlier names the render refuses.
 
 ### Earlier names
 

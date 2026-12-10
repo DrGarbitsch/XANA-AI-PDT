@@ -42,6 +42,8 @@ SETTINGS = {
     "autoArchiveAfterS": "AUTO_ARCHIVE_AFTER_S", "keycloakUrl": "KEYCLOAK_URL", "keycloakRealm": "KEYCLOAK_REALM",
     "keycloakClientId": "KEYCLOAK_CLIENT_ID", "factoryId": "FACTORY_ID",
     "keycloakServiceClientId": "KEYCLOAK_SERVICE_CLIENT_ID", "callbackBaseUrl": "CALLBACK_BASE_URL",
+    "keycloakUserAdminClientId": "KEYCLOAK_USER_ADMIN_CLIENT_ID", "tenantAdminRole": "TENANT_ADMIN_ROLE",
+    "keycloakFusekiClientId": "KEYCLOAK_FUSEKI_CLIENT_ID",
     "machineWatchType": "MACHINE_WATCH_TYPE", "machineWatchAttributes": "MACHINE_WATCH_ATTRIBUTES",
     "gatewayUrl": "GATEWAY_URL", "gatewayKeycloakUrl": "GATEWAY_KEYCLOAK_URL",
     "gatewayKeycloakRealm": "GATEWAY_KEYCLOAK_REALM", "gatewayClientId": "GATEWAY_CLIENT_ID",
@@ -63,6 +65,7 @@ SECRETS = {
     "anthropicApiKey": "ANTHROPIC_API_KEY", "openaiApiKey": "OPENAI_API_KEY",
     "langfusePublicKey": "LANGFUSE_PUBLIC_KEY", "langfuseSecretKey": "LANGFUSE_SECRET_KEY",
     "keycloakServiceClientSecret": "KEYCLOAK_SERVICE_CLIENT_SECRET", "eventWebhookSecret": "EVENT_WEBHOOK_SECRET",
+    "keycloakUserAdminClientSecret": "KEYCLOAK_USER_ADMIN_CLIENT_SECRET",
     "gatewayClientSecret": "GATEWAY_CLIENT_SECRET", "settingsEncryptionKey": "SETTINGS_ENCRYPTION_KEY",
     "alertaApiKey": "ALERTA_API_KEY", "timescaleDbUrl": "TIMESCALE_DB_URL", "postgresMemoryUrl": "POSTGRES_MEMORY_URL",
 }
@@ -81,6 +84,7 @@ PLATFORM = {
 SECTION_HEADERS = ("# 1. FILLED IN FOR YOU", "# 2. FILL IN FOR YOUR CLUSTER", "# 3. SECRETS")
 SECTION_2 = {
     "ingressHost", "ingressClassName", "ingressTlsSecret", "keycloakUrl", "factoryId", "keycloakServiceClientId",
+    "keycloakUserAdminClientId",
     "llmProvider", "llmModel", "llmProviderName", "ollamaUrl", "openaiBaseUrl", "gatewayUrl", "gatewayKeycloakUrl",
     "gatewayClientId", "ifricUrl", "fusekiGraphBase", "langfuseHost",
 }
@@ -177,7 +181,8 @@ def check_each_setting_reaches_its_variable(helm_dir: Path) -> None:
     # marked settings need come from the shell.
     marks = {key: f"mark{n}" for n, key in enumerate(SETTINGS)}
     marks["alertaUrl"] = "http://mark/api"
-    needed = {"KEYCLOAK_SERVICE_CLIENT_SECRET": "x", "EVENT_WEBHOOK_SECRET": "x", "OPENAI_API_KEY": "x",
+    needed = {"KEYCLOAK_SERVICE_CLIENT_SECRET": "x", "KEYCLOAK_USER_ADMIN_CLIENT_SECRET": "x",
+              "EVENT_WEBHOOK_SECRET": "x", "OPENAI_API_KEY": "x",
               "ANTHROPIC_API_KEY": "x", "SETTINGS_ENCRYPTION_KEY": "r8kO0dYd9Oq6K3WkLz8m2N1pQ4sT7vX0yB5cE8fH2jA="}
     rendered = documents(helmfile(helm_dir, "default", values=marks, env=needed))
     config = rendered["ConfigMap/xana-pdt-backend"]["data"]
@@ -197,7 +202,8 @@ def secret_value(prefix: str, key: str, n: int) -> str:
 def check_secrets_file_and_shell(helm_dir: Path) -> None:
     from_file = {key: secret_value("file", key, n) for n, key in enumerate(SECRETS)}
     # The service client's secret needs its ID and Keycloak, as the backend checks.
-    from_file |= {"keycloakServiceClientId": "xana-events", "keycloakUrl": "https://keycloak.example.org/auth"}
+    from_file |= {"keycloakServiceClientId": "xana-events", "keycloakUrl": "https://keycloak.example.org/auth",
+                  "keycloakUserAdminClientId": "xana-user-admin"}
     rendered = documents(helmfile(helm_dir, "default", values=from_file))
     secret = rendered["Secret/xana-pdt-backend"]["stringData"]
     for key, variable in SECRETS.items():

@@ -29,6 +29,7 @@ from counts as present, so nothing stops a render that apply would pass.
 {{- $value := dict -}}
 {{- range $k, $v := $c }}{{ $_ := set $value $k ($v | toString) }}{{ end -}}
 {{- with .resolved.serviceClientId }}{{ $_ := set $value "KEYCLOAK_SERVICE_CLIENT_ID" . }}{{ end -}}
+{{- if not .resolved.userAdmin }}{{ $_ := unset $value "KEYCLOAK_USER_ADMIN_CLIENT_ID" }}{{ end -}}
 {{- /* The language model. */ -}}
 {{- if and (eq ($value.LLM_PROVIDER | default "") "anthropic") (not $has.ANTHROPIC_API_KEY) -}}
 {{- fail "ANTHROPIC_API_KEY is required when LLM_PROVIDER is anthropic" -}}
@@ -57,6 +58,13 @@ from counts as present, so nothing stops a render that apply would pass.
 {{- end -}}
 {{- if and $value.KEYCLOAK_SERVICE_CLIENT_ID (not $value.KEYCLOAK_URL) -}}
 {{- fail "KEYCLOAK_URL is required when KEYCLOAK_SERVICE_CLIENT_ID is set" -}}
+{{- end -}}
+{{- /* User management. */ -}}
+{{- if or (and $value.KEYCLOAK_USER_ADMIN_CLIENT_ID (not $has.KEYCLOAK_USER_ADMIN_CLIENT_SECRET)) (and $s.KEYCLOAK_USER_ADMIN_CLIENT_SECRET (not $value.KEYCLOAK_USER_ADMIN_CLIENT_ID)) -}}
+{{- fail "KEYCLOAK_USER_ADMIN_CLIENT_ID and KEYCLOAK_USER_ADMIN_CLIENT_SECRET must be set together" -}}
+{{- end -}}
+{{- if and $value.KEYCLOAK_USER_ADMIN_CLIENT_ID (not $value.KEYCLOAK_URL) -}}
+{{- fail "KEYCLOAK_URL is required when KEYCLOAK_USER_ADMIN_CLIENT_ID is set" -}}
 {{- end -}}
 {{- /* Tracing: a key only a lookup would give, without a cluster, isn't known to be missing. */ -}}
 {{- if or (and $s.LANGFUSE_PUBLIC_KEY (not $has.LANGFUSE_SECRET_KEY)) (and $s.LANGFUSE_SECRET_KEY (not $has.LANGFUSE_PUBLIC_KEY)) -}}
