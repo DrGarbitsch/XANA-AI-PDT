@@ -37,8 +37,8 @@ Coverage of the changed backend and frontend code stays above 80 %; each group l
 
 - [x] 5.1 Playwright e2e against the real Keycloak of the compose `auth` profile: two browser contexts sign in as the administrator and the reader at once, each sees its own user and rights, the reader's edit is refused while the administrator's succeeds, the reader's sign-out leaves the administrator signed in; verify the spec passes in `frontend/e2e/backend/`
 - [x] 5.2 Against the real Keycloak and broker: a request without a cookie gets 401, a cross-origin form post without the header gets 403, a backend restart sends both browsers to the sign-in screen; record what was run in the pull request
-- [ ] 5.3 Check every scenario of the delta specs against the implementation and report the result per scenario in the pull request
-- [ ] 5.4 `openspec validate operator-sessions --strict` passes
+- [x] 5.3 Check every scenario of the delta specs against the implementation and report the result per scenario in the pull request
+- [x] 5.4 `openspec validate operator-sessions --strict` passes
 
 ## Workflow follow-up
 
