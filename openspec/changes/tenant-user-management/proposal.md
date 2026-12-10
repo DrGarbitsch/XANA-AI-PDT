@@ -29,6 +29,11 @@ operators in the XANA UI and gives them exactly the rights XANA knows, without a
   confidential client `xana-user-admin` (`KEYCLOAK_USER_ADMIN_CLIENT_ID`, `KEYCLOAK_USER_ADMIN_CLIENT_SECRET`), which
   holds only `view-users`, `query-users`, `manage-users`, `view-clients` and `view-realm`. Without it, user management
   is shown as not configured.
+- **The first password on the identity provider's account page.** XANA signs in with the password grant, which
+  Keycloak refuses with "Account is not fully set up" while the temporary password must still be changed. XANA
+  recognises that answer and tells the user to set their own password on the realm's account page first, with a link
+  (`KEYCLOAK_ACCOUNT_URL`, by default `KEYCLOAK_URL` + `/realms/<realm>/account`); the dialog that hands over a
+  temporary password says the same. XANA never handles the user's new password.
 - **A record.** Every change and every refusal is recorded as in #166: a log line `user_admin {json}` always, and a row
   in the memory database where there is one, never with a password or token; the latest 50 are shown.
 - **A Users area** in the UI, offered in the navigation to a `Tenant-Admin` only.
@@ -48,10 +53,12 @@ operators in the XANA UI and gives them exactly the rights XANA knows, without a
 
 ### Modified Capabilities
 - `backend/authentication`: ADDED **Right to manage users** (the session status says whether the operator is a
-  `Tenant-Admin`).
+  `Tenant-Admin`), **Sign-in while a password change is pending** and **The account page's address**.
 - `backend/service-runtime`: ADDED **User management settings** (set together, kept secret).
-- `operator-ui/app-shell`: MODIFIED **Main navigation** (a Users entry for a `Tenant-Admin`).
-- `deployment/kubernetes`: ADDED **User management in the chart**.
+- `operator-ui/app-shell`: MODIFIED **Main navigation** (a Users entry for a `Tenant-Admin`); ADDED **Setting one's
+  own password first** (the sign-in screen links to the account page).
+- `deployment/kubernetes`: ADDED **User management in the chart** and **The identity provider's account page in the
+  chart** (`keycloakAccountUrl`).
 - `backend/local-environment`: ADDED **Local realm for user management**.
 
 ## Impact
@@ -62,10 +69,12 @@ operators in the XANA UI and gives them exactly the rights XANA knows, without a
   Without `operator-sessions` the check "the caller is a `Tenant-Admin`" would only say that some `Tenant-Admin`
   signed in to the backend.
 - **Backend:** `backend/app/api/users.py` (new), `backend/app/users/` (new: the admin client, the bundles, the record),
-  `backend/app/config.py` (settings), `backend/app/auth.py` (the right in the session status),
+  `backend/app/config.py` (settings), `backend/app/auth.py` (the right in the session status, the refusal of a
+  pending password change),
   `backend/migrations/012_user_admin_actions.sql` (new), `backend/keycloak/realm-iff.json`, `backend/compose.yaml`,
   `backend/.env.example`, `backend/README.md`.
-- **Frontend:** `frontend/src/features/users/` (new), the navigation in `frontend/src/app/`, `frontend/src/data/`
+- **Frontend:** `frontend/src/features/users/` (new), the navigation and the sign-in screen in `frontend/src/app/`,
+  `frontend/src/data/`
   (interface, backend and mock sources).
 - **Helm:** `helm/environment/default.yaml`, the chart's ConfigMap, Secret and checks, `helm/envs/iff-cluster.sh`,
   `helm/README.md`.
@@ -75,7 +84,9 @@ operators in the XANA UI and gives them exactly the rights XANA knows, without a
   - the table of endpoints (a `/api/users/*` row);
   - the memory database's schema (`user_admin_actions`);
   - the **Sign-in** paragraph (the superuser role and the admin client);
-  - the configuration listing (`TENANT_ADMIN_ROLE`, `KEYCLOAK_FUSEKI_CLIENT_ID`, `KEYCLOAK_USER_ADMIN_CLIENT_*`).
+  - the **Sign-in** paragraph also: the first password is set on the identity provider's account page;
+  - the configuration listing (`TENANT_ADMIN_ROLE`, `KEYCLOAK_FUSEKI_CLIENT_ID`, `KEYCLOAK_USER_ADMIN_CLIENT_*`,
+    `KEYCLOAK_ACCOUNT_URL`).
 
 ## Out of Scope
 
@@ -83,6 +94,7 @@ operators in the XANA UI and gives them exactly the rights XANA knows, without a
 - Creating, changing or removing a `Tenant-Admin` in XANA; that stays with the installer.
 - Invitations by e-mail (the platform has no mail server configured); self-service registration and password
   recovery.
+- Changing a password in XANA, the first one included: the identity provider's account page does it.
 - `Factory-Writer` and roles of other clients (Alerta, the fusion backend, MQTT).
 - Creating the roles and the `xana-user-admin` client in Keycloak: the DigitalTwin change does that.
 - Keycloak's own admin events; per-operator sessions themselves (`operator-sessions`).

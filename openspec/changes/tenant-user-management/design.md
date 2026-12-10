@@ -161,10 +161,46 @@ Alternative: a `user_admin` check with *Not configured*; possible later without 
 
 Keycloak's body is never passed through.
 
+### 10. The first password is set on the identity provider's account page, not in XANA
+
+XANA signs operators in with Keycloak's password grant (`gh-21-keycloak-sign-in`). While `UPDATE_PASSWORD` is
+pending, that grant gives no token; Keycloak has no way to complete a required action through it. Measured on the
+local Keycloak 26:
+
+- the correct temporary password: 400, `invalid_grant`, description "Account is not fully set up";
+- a wrong password for the same account: 401, `invalid_grant`, "Invalid user credentials";
+- a disabled account: `invalid_grant`, "Account disabled", whatever the password;
+- the realm's account page, `<KEYCLOAK_URL>/realms/<realm>/account`, signed in there with the temporary password,
+  runs `UPDATE_PASSWORD`; the new password then signs in to XANA.
+
+So the backend recognises exactly "Account is not fully set up" (400, `invalid_grant`) and refuses the sign-in as
+`unauthorized` with the reason `password_change_pending` and the account page's address in its details; the kind
+stays `unauthorized`, which the data interface already knows, and the reason tells the sign-in screen apart from
+wrong credentials. Since Keycloak says it only for the correct password, the answer discloses nothing to someone
+without it. "Account disabled" comes whatever the password, so telling it apart would let anyone find out which
+usernames exist and are disabled; it stays the generic wrong-credentials answer. Keycloak gives the same "not fully
+set up" for a user profile missing a required field (decision 5); the account page asks for that too, so the same
+link helps. The sign-in screen and the dialog that hands over a temporary password link to the page.
+
+The address must be one a browser reaches, while `KEYCLOAK_URL` is the backend's and may be a host only it resolves
+(compose's `http://keycloak:8080`). `KEYCLOAK_ACCOUNT_URL` sets it; by default it is derived from `KEYCLOAK_URL`, which
+the chart already takes as browsers reach it. It is shown as a link, so only `http` and `https` addresses are
+accepted, by the backend at start and by the UI before it links.
+
+Alternatives:
+- *XANA asks for the new password and sets it*, with the admin client's `reset-password`: XANA would handle a user's
+  own password, and the admin client, which acts only for a `Tenant-Admin` (decision 3), would act for any user
+  holding a temporary password; a stolen temporary password would be enough to choose the account's password
+  without Keycloak's own checks. Rejected.
+- *Sign-in through Keycloak's browser flow* (authorization code), where Keycloak runs required actions itself: the
+  right long-term direction, but it changes XANA's whole sign-in and session handling (`operator-sessions`); out of
+  scope.
+- *No temporary password*: e-mail actions need a mail server the platform doesn't have (decision 5).
+
 ## Architectural implications
 
 - `architecture.md` gains a Users area, a `/api/users/*` endpoint row, the `user_admin_actions` table, and in
-  **Sign-in** the superuser role and the admin client. Conflict with `gh-21`'s open API: resolved by
+  **Sign-in** the superuser role, the admin client and the first password on the account page. Conflict with `gh-21`'s open API: resolved by
   `operator-sessions`, on which this change depends; no other conflict with `architecture.md` or existing specs.
 - XANA becomes a writer to the platform's identity provider. That widens what a compromised XANA backend can do (create
   users with the three role sets, or, using the secret directly, any non-admin role in the realm). Mitigated by the
@@ -184,6 +220,9 @@ Keycloak's body is never passed through.
 - [Listing costs one plus three admin calls per user] → bounded by the page size; default 25.
 - [A disabled user keeps a valid access token until it expires] → their Keycloak sessions are ended, so XANA's next
   refresh fails and the session ends (at most one token lifetime).
+
+- [A user's browser can't reach the account page] → `KEYCLOAK_ACCOUNT_URL` names the address it reaches; without
+  the page, the user can't finish the first sign-in, and the superuser sees the link in the password dialog to check.
 
 ## Migration Plan
 
