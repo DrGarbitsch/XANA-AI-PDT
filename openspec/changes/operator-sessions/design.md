@@ -100,7 +100,11 @@ machine watch and live updates report `not_configured` with the reason; webhook 
 runs carry no token, so a broker that requires one shows the source as unavailable in the run.
 
 The platform gets the client by default: the DigitalTwin change `keycloak-xana-user-management` creates a confidential
-client `xana` with a service account that holds the `scorpio` client role `Factory-Reader` directly. It must not rely
+client `xana` with a service account that holds the `scorpio` client roles `Factory-Reader` and `Subscriber`
+directly. `Factory-Reader` lets it read and passes the MQTT broker's check; `Subscriber` is needed because the context
+broker allows creating, renewing and deleting a subscription only to `Subscriber` or `Factory-Admin` (measured on k3d:
+with `Factory-Reader` alone, reading and listing answer 200 and creating a subscription 403, so live updates and machine
+events cannot start). It does not get `Factory-Admin`, which would let it change data. It must not rely
 on the realm's `factory-admin` client scope, whose hard-coded role mapper is the reason `kms-deployer` tokens carry no
 Factory role on clusters where the mapper's role is empty. Its secret is `keycloak-client-secret-xana` (key
 `CLIENT_SECRET`) in the platform namespace, which XANA's chart already names as a commented lookup; this change makes

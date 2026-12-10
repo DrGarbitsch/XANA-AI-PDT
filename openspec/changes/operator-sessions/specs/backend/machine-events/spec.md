@@ -41,6 +41,10 @@ The backend SHALL keep one subscription with the ID `urn:ngsi-ld:Subscription:Xa
 - **WHEN** the broker refuses, including with 401 or 403, reading the subscription by ID, listing subscriptions and updating it, or refuses creating it
 - **THEN** the state is `failed`, says why without a secret, and it is tried again
 
+#### Scenario: Refused for lack of a role
+- **WHEN** the broker refuses the subscription with 401 or 403, as it refuses creating one to a service client with `Factory-Reader` only
+- **THEN** the state is `failed`, and says that the service client needs `Factory-Reader` and `Subscriber`, or `Factory-Admin`, on the platform's client
+
 #### Scenario: Not delivered
 - **WHEN** the broker reports `notification.status` as `failed`
 - **THEN** the state is `delivery_failing`
@@ -54,7 +58,7 @@ The backend SHALL keep one subscription with the ID `urn:ngsi-ld:Subscription:Xa
 - **THEN** the subscription is made, the backend starts, and the state says that the broker delivers nothing there unless the same context is subscribed in its default tenant
 
 ### Requirement: Service identity
-With `KEYCLOAK_SERVICE_CLIENT_ID` and `KEYCLOAK_SERVICE_CLIENT_SECRET`, the backend SHALL hold a token of its own, and use it only for the subscriptions it keeps for itself and for triggered runs. With sign-in on, triggered runs SHALL never use an operator's token.
+With `KEYCLOAK_SERVICE_CLIENT_ID` and `KEYCLOAK_SERVICE_CLIENT_SECRET`, the backend SHALL hold a token of its own, and use it only for the subscriptions it keeps for itself and for triggered runs. With sign-in on, triggered runs SHALL never use an operator's token. The service client needs `Factory-Reader` and `Subscriber` on the platform's client (on the platform, the client `xana` holds both), or `Factory-Admin`: `Factory-Reader` to read, `Subscriber` to keep the subscriptions.
 
 #### Scenario: Renewed
 - **WHEN** the token is about to end, or a renewal failed

@@ -69,6 +69,6 @@ None.
   service identity.
 - **Frontend**: the HTTP and WebSocket layer (credentials, request header, 401 handling); sign-in and sign-out.
 - **Helm**: default `keycloakServiceClientId` and the lookup of `keycloak-client-secret-xana`; README.
-- **Local environment**: the development realm gains a second operator and gives `xana-events` a read role, so two
-  sign-ins and live updates can be tested.
+- **Local environment**: the development realm gains a second operator and gives `xana-events` `Factory-Reader` and
+  `Subscriber` on `scorpio`, as the platform's `xana` holds them, so two sign-ins and live updates can be tested.
 - **Clients of the API**: scripts calling `/api` with sign-in on need a session cookie and the request header.
