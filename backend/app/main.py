@@ -47,7 +47,7 @@ from app.api import (
     streaming,
 )
 from app.api.operator import OperatorScope, require_operator
-from app.auth import KeycloakSession
+from app.auth import KeycloakSession, current_operator
 from app.config import Settings, get_llm, load_settings
 from app.dataspace.connection import GatewayConnection
 from app.dataspace.credentials import CredentialStore
@@ -228,14 +228,25 @@ def create_app(
         timeout_s=settings.health_timeout_s,
     )
 
+    triggered_ontology = FusekiOntologySource(
+        settings.fuseki_url,
+        settings.fuseki_dataset,
+        settings.fuseki_graph_base,
+        token=triggered_token,
+        timeout_s=settings.health_timeout_s,
+    )
+
     def conversation_agent(state: RunState) -> ConversationAgent:
+        # A triggered run's own work, such as the review of what the machine builder sent, reads as the service
+        # identity; a question an operator asks reads with their token, whatever started the run.
+        own = state.source != OPERATOR and current_operator() is None
         return ConversationAgent(
             agent.llm,
-            agent.context,
+            (agent.triggered_context or agent.context) if own else agent.context,
             agent.history,
             incident_store.memory_for(state),
             alerts=agent.alerts,
-            ontology=ontology,
+            ontology=triggered_ontology if own else ontology,
             llm_timeout_s=settings.llm_timeout_s,
             callbacks=callbacks,
         )
