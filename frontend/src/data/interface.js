@@ -88,8 +88,8 @@ export const CONNECTION_STATES = ['connected', 'expired', 'disconnected', 'not_c
 export const ALERT_STATUSES = ['open', 'ack', 'shelved', 'closed', 'expired', 'blackout', 'unknown']
 export const ALERT_ACTIONS = ['ack', 'unack', 'shelve', 'unshelve', 'close', 'open']
 
-/** Health of live entity updates, and per-entity results of an import. */
-export const LIVE_UPDATE_STATES = ['ok', 'unavailable']
+/** Health of live entity updates (`not_configured`: sign-in is on and no service client is set), and per-entity results of an import. */
+export const LIVE_UPDATE_STATES = ['ok', 'unavailable', 'not_configured']
 export const IMPORT_RESULTS = ['created', 'updated', 'failed']
 // `not_configured`: the installation has no such service set up -- neutral, never part of the overall health.
 export const HEALTH_STATES = ['ok', 'degraded', 'error', 'unknown', 'not_configured']

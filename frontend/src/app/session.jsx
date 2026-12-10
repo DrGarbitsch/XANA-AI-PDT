@@ -14,8 +14,8 @@
 // limitations under the License.
 //
 
-import { createContext, useCallback, useContext, useEffect, useState } from 'react'
-import { session as sessionApi } from '../data'
+import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { onDataEvent, session as sessionApi, SESSION_REFUSED } from '../data'
 import { ErrorState, LoadingState } from '../ui/components'
 import SignInScreen from './SignInScreen'
 import { endSessionState } from './lastPath'
@@ -29,8 +29,9 @@ export const SessionContext = createContext(null)
 /**
  * Shows the sign-in screen when authentication is enabled and there is no
  * valid session; otherwise renders the application. The session is re-checked
- * periodically. The URL is left untouched, so after signing in (again) the
- * operator is on the screen they requested.
+ * periodically, and at once when the backend refuses a request for want of a
+ * session (after a restart, say). The URL is left untouched, so after signing
+ * in (again) the operator is on the screen they requested.
  */
 export function SessionGate({ children, checkIntervalMs = SESSION_CHECK_MS }) {
   const [state, setState] = useState({ phase: 'loading', authConfig: null, session: null, error: null })
@@ -87,6 +88,26 @@ export function SessionGate({ children, checkIntervalMs = SESSION_CHECK_MS }) {
     }, checkIntervalMs)
     return () => clearInterval(id)
   }, [state.phase, authEnabled, checkIntervalMs])
+
+  // A refused request: the session may have ended, or the request needed a role. One check at a time decides.
+  const checking = useRef(false)
+  useEffect(() => {
+    if (state.phase !== 'ready' || !authEnabled) return undefined
+    let active = true
+    const stop = onDataEvent(SESSION_REFUSED, async () => {
+      if (checking.current) return
+      checking.current = true
+      try {
+        const current = await sessionApi.getSession()
+        if (active && !current.valid) setState((s) => ({ ...s, phase: 'signin', session: current }))
+      } catch {
+        // A failed check is not proof of expiry; the periodic check goes on.
+      } finally {
+        checking.current = false
+      }
+    })
+    return () => { active = false; stop() }
+  }, [state.phase, authEnabled])
 
   const signIn = useCallback(async (credentials) => {
     const current = await sessionApi.signIn(credentials)
