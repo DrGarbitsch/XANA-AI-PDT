@@ -319,7 +319,7 @@ changed here.
 
 **Mock specifics.** 30 users: the signed-in `operator` and `installer` are tenant superusers, `john.smith` holds
 Factory-Reader, `mary.smith` Factory-Admin on `scorpio` only (partial) and `Factory-Writer`, `lena.weber` is
-disabled, `tom.berg` must change his password, and 24 shift workers hold Factory-Reader. Without sign-in, user
+disabled, `tom.berg` must change his password, and 24 workers (`worker-01` to `worker-24`) hold Factory-Reader. Without sign-in, user
 management is not configured. The development controls take Tenant-Admin from the signed-in operator, turn user
 management off (no admin client), make the identity provider unreachable for everything but the record, or leave
 the record without a memory database.

@@ -61,7 +61,7 @@ function seed() {
     person('mary.smith', 'Mary', 'Smith', { roles: ['scorpio/Factory-Admin', 'scorpio/Factory-Writer'] }),
     person('lena.weber', 'Lena', 'Weber', { enabled: false, roles: rolesOf('factory-reader') }),
     person('tom.berg', 'Tom', 'Berg', { passwordChangePending: true }),
-    ...FILLER.map((name, i) => person(`shift-${String(i + 1).padStart(2, '0')}`, name, 'Shift', { roles: rolesOf('factory-reader') })),
+    ...FILLER.map((name, i) => person(`worker-${String(i + 1).padStart(2, '0')}`, name, 'Worker', { roles: rolesOf('factory-reader') })),
   ]
 }
 
