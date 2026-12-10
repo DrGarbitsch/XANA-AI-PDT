@@ -1,7 +1,6 @@
 {
-  "note": "Hand-written from the spec (tenant-user-management), not recorded; re-record with scripts/record-backend-fixtures.mjs once the backend serves /api/users.",
   "method": "DELETE",
-  "path": "/api/users/8f1c2e4a-0000-4000-8000-000000000001",
+  "path": "/api/users/c70055da-7758-442a-a914-2470889ba5d7",
   "status": 204,
   "body": null
 }

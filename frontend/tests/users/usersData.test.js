@@ -17,7 +17,7 @@ import { afterEach, vi } from 'vitest'
 import { bindArea, users } from '../../src/data'
 import * as backend from '../../src/data/sources/backend'
 import { writeControls } from '../../src/data/sources/mock/controls'
-import { NO_DATABASE, NO_RIGHT, PROVIDER_DOWN, READ_ONLY } from '../../src/data/sources/mock/usersArea'
+import { NO_DATABASE, NO_RIGHT, NOT_SET_UP, PROVIDER_DOWN, READ_ONLY, ROLE_SETS, SIGN_IN_OFF } from '../../src/data/sources/mock/usersArea'
 import { resetMock, signInMock } from '../helpers'
 
 /** The mock as a tenant superuser, signed in. */
@@ -69,13 +69,16 @@ describe('mock users: who may', () => {
 
   test('not configured: the list says why and every change is a conflict', async () => {
     asSuperuser({ users: { notConfigured: true } })
-    expect(await users.listUsers()).toMatchObject({ configured: false, reason: 'the user management client is not set up.', users: [] })
+    // As the backend: the role sets are named, the page is empty.
+    expect(await users.listUsers()).toEqual({ configured: false, reason: NOT_SET_UP, roleSets: ROLE_SETS, users: [], total: 0, more: false, first: 0, max: 25 })
+    expect(NOT_SET_UP).toBe('User management is not configured: the user management client is not set up.')
     await expect(users.disableUser('u-john.smith')).rejects.toMatchObject({ kind: 'conflict' })
   })
 
   test('sign-in off: not configured, and the session does not name a superuser', async () => {
     resetMock({ controls: { authEnabled: false } })
-    expect(await users.listUsers()).toMatchObject({ configured: false, reason: 'sign-in is off.' })
+    expect(await users.listUsers()).toMatchObject({ configured: false, reason: SIGN_IN_OFF })
+    expect(SIGN_IN_OFF).toBe('User management is not configured: sign-in is off.')
     await expect(users.createUser({})).rejects.toMatchObject({ kind: 'conflict' })
     const { areas } = await import('../../src/data')
     expect(await areas.session.getSession()).toMatchObject({ mayManageUsers: false, manageUsersRole: 'realm role Tenant-Admin' })
@@ -105,7 +108,7 @@ describe('mock users: role sets', () => {
 
   test.each(['Factory-Writer', 'Tenant-Admin', 'realm-admin', 'scorpio/Factory-Admin'])('%s is refused as invalid, and nothing changes', async (name) => {
     asSuperuser()
-    await expect(users.setUserRoles('u-john.smith', [name])).rejects.toMatchObject({ kind: 'invalid', message: `Unknown role set: ${name}.` })
+    await expect(users.setUserRoles('u-john.smith', [name])).rejects.toMatchObject({ kind: 'invalid', message: `There is no role set ${name}. The role sets are factory-admin, factory-reader and kms-deployer.` })
     await expect(users.createUser({ username: 'x', firstName: 'X', lastName: 'Y', email: 'x@example.org', roleSets: [name] })).rejects.toMatchObject({ kind: 'invalid' })
     expect(sets(await byName('john.smith'))['factory-reader']).toBe('held')
     expect((await users.listUserActions()).actions[0]).toMatchObject({ outcome: 'refused' })
@@ -132,15 +135,15 @@ describe('mock users: lifecycle', () => {
   ])('create without the %s is invalid, naming it', async (field, message) => {
     asSuperuser()
     const input = { username: 'anna', firstName: 'Anna', lastName: 'Berg', email: 'anna@example.org', [field]: ' ' }
-    await expect(users.createUser(input)).rejects.toMatchObject({ kind: 'invalid', message })
+    await expect(users.createUser(input)).rejects.toMatchObject({ kind: 'invalid', message, details: { field } })
   })
 
   test('create: an invalid e-mail, a taken username or e-mail', async () => {
     asSuperuser()
     const base = { username: 'anna', firstName: 'Anna', lastName: 'Berg', email: 'anna@example.org' }
-    await expect(users.createUser({ ...base, email: 'anna' })).rejects.toMatchObject({ kind: 'invalid', message: 'The e-mail is not a valid address.' })
-    await expect(users.createUser({ ...base, username: 'john.smith' })).rejects.toMatchObject({ kind: 'conflict', message: 'The username or e-mail is taken.' })
-    await expect(users.createUser({ ...base, email: 'JOHN.SMITH@example.org' })).rejects.toMatchObject({ kind: 'conflict' })
+    await expect(users.createUser({ ...base, email: 'anna' })).rejects.toMatchObject({ kind: 'invalid', message: 'The e-mail is not valid.', details: { field: 'email' } })
+    await expect(users.createUser({ ...base, username: 'john.smith' })).rejects.toMatchObject({ kind: 'conflict', message: 'The username is taken.' })
+    await expect(users.createUser({ ...base, email: 'JOHN.SMITH@example.org' })).rejects.toMatchObject({ kind: 'conflict', message: 'The e-mail is taken.' })
   })
 
   test('disable keeps the role sets, enable again, reset hands over a new password', async () => {
@@ -149,8 +152,9 @@ describe('mock users: lifecycle', () => {
     expect(disabled.enabled).toBe(false)
     expect(sets(disabled)['factory-reader']).toBe('held')
     expect((await users.enableUser('u-john.smith')).enabled).toBe(true)
-    const { temporaryPassword } = await users.resetUserPassword('u-john.smith')
+    const { user, temporaryPassword } = await users.resetUserPassword('u-john.smith')
     expect(temporaryPassword).toHaveLength(20)
+    expect(user).toMatchObject({ username: 'john.smith', passwordChangePending: true })
     expect((await byName('john.smith')).passwordChangePending).toBe(true)
     expect((await users.listUserActions()).actions.map((a) => a.action)).toEqual(['reset_password', 'enable', 'disable'])
   })
@@ -219,61 +223,101 @@ describe('backend users source', () => {
   }
   const area = bindArea('users', backend.users)
 
+  // As the backend answers (backend/app/users/service.py): camelCase, a user's role sets keyed by set id.
+  const anna = (extra = {}) => ({
+    id: '1', username: 'anna', firstName: 'Anna', lastName: 'Berg', email: 'anna@example.org', enabled: true,
+    passwordChangePending: true, tenantAdmin: false,
+    roleSets: { 'factory-admin': { state: 'none', missing: ['Factory-Admin on scorpio', 'Factory-Admin on fuseki'] }, 'factory-reader': { state: 'held', missing: [] } },
+    ...extra,
+  })
+  const annaSets = [
+    { set: 'factory-admin', status: 'none', missing: ['Factory-Admin on scorpio', 'Factory-Admin on fuseki'] },
+    { set: 'factory-reader', status: 'held', missing: [] },
+  ]
+
   test('list: search and paging as query parameters, the answer in interface terms', async () => {
-    const calls = fake({ configured: true, reason: null, role_sets: [{ id: 'kms-deployer', name: 'KMS deployer', roles: [{ role: 'kms-admin', client: null }] }], users: [{ id: '1', username: 'a', first_name: 'A', last_name: 'B', email: 'a@x', enabled: false, password_change_pending: true, tenant_admin: true, role_sets: [{ set: 'kms-deployer', status: 'held' }] }], total: 1, more: false, first: 0, max: 25 })
+    const calls = fake({
+      configured: true, reason: null,
+      roleSets: [{ id: 'kms-deployer', name: 'KMS deployer', roles: [{ client: null, role: 'kms-admin', label: 'realm role kms-admin' }] }],
+      users: [anna({ id: '1', username: 'a', firstName: null, lastName: null, email: null, enabled: false, tenantAdmin: true, roleSets: { 'kms-deployer': { state: 'held', missing: [] } } })],
+      first: 25, max: 25, total: 26, more: false,
+    })
     const answer = await area.listUsers({ search: 'smith', first: 25, max: 25 })
     expect(calls[0]).toMatchObject({ url: '/api/users?search=smith&first=25&max=25', method: 'GET' })
-    expect(answer.users[0]).toEqual({
-      id: '1', username: 'a', firstName: 'A', lastName: 'B', email: 'a@x', enabled: false, passwordChangePending: true, tenantAdmin: true,
-      roleSets: [{ set: 'kms-deployer', status: 'held', missing: [] }],
+    expect(answer).toEqual({
+      configured: true, reason: null,
+      roleSets: [{ id: 'kms-deployer', name: 'KMS deployer', roles: [{ role: 'kms-admin', client: null, label: 'realm role kms-admin' }] }],
+      users: [{
+        id: '1', username: 'a', firstName: null, lastName: null, email: null, enabled: false, passwordChangePending: true, tenantAdmin: true,
+        roleSets: [{ set: 'kms-deployer', status: 'held', missing: [] }],
+      }],
+      first: 25, max: 25, total: 26, more: false,
     })
   })
 
-  test('role sets keyed by set, with `state` and missing roles as they read or as roles', async () => {
-    fake({ configured: true, roleSets: [{ id: 'factory-admin', name: 'Factory-Admin', roles: [{ client: 'fuseki', role: 'Factory-Admin' }] }], users: [{
-      id: '1', username: 'm', roleSets: { 'factory-admin': { state: 'partial', missing: ['Factory-Admin on fuseki'] }, 'kms-deployer': { state: 'partial', missing: [{ role: 'kms-admin', client: null }] } },
-    }] })
-    const answer = await area.listUsers()
-    expect(answer.roleSets[0].roles).toEqual([{ role: 'Factory-Admin', client: 'fuseki', label: 'Factory-Admin on fuseki' }])
-    expect(answer.users[0].roleSets).toEqual([
-      { set: 'factory-admin', status: 'partial', missing: ['Factory-Admin on fuseki'] },
-      { set: 'kms-deployer', status: 'partial', missing: ['realm role kms-admin'] },
-    ])
+  test('a partial role set names the missing roles as the backend labels them', async () => {
+    fake({ configured: true, reason: null, roleSets: [], users: [anna({ roleSets: { 'factory-admin': { state: 'partial', missing: ['Factory-Admin on fuseki'] } } })], first: 0, max: 25, total: 1, more: false })
+    expect((await area.listUsers()).users[0].roleSets).toEqual([{ set: 'factory-admin', status: 'partial', missing: ['Factory-Admin on fuseki'] }])
   })
 
-  test('a sparse answer still has the interface shape', async () => {
-    fake({ configured: false })
-    expect(await area.listUsers()).toEqual({ configured: false, reason: null, roleSets: [], users: [], total: 0, more: false, first: 0, max: 0 })
-    fake({ actions: [{ at: '2026-12-10T10:00:00Z', action: 'delete', outcome: 'failed' }] })
-    expect((await area.listUserActions()).actions[0]).toMatchObject({ operatorUsername: null, targetUsername: null, setsBefore: null, message: null })
+  test('not configured: the backend still names the role sets', async () => {
+    const reason = 'User management is not configured: the user management client is not set up.'
+    fake({ configured: false, reason, roleSets: [{ id: 'kms-deployer', name: 'KMS deployer', roles: [] }], users: [], first: 0, max: 25, total: 0, more: false })
+    expect(await area.listUsers()).toEqual({ configured: false, reason, roleSets: [{ id: 'kms-deployer', name: 'KMS deployer', roles: [] }], users: [], total: 0, more: false, first: 0, max: 25 })
   })
 
-  test('changes send the request header and the backend names', async () => {
-    const calls = fake({ user: { id: '9', username: 'anna', role_sets: [] }, temporary_password: 'secret-once' })
+  test('the record as the backend sends it', async () => {
+    const entry = { at: '2026-12-10T10:00:00+00:00', operatorId: 'o', operatorUsername: 'tenant-admin', action: 'delete', targetId: '1', targetUsername: 'anna', setsBefore: ['factory-reader'], setsAfter: null, outcome: 'failed', message: 'The identity provider could not be reached.' }
+    fake({ actions: [entry], detail: null })
+    expect(await area.listUserActions()).toEqual({ actions: [entry], detail: null })
+    fake({ actions: [], detail: "There is no memory database: user management is only written to the backend's log." })
+    expect((await area.listUserActions()).detail).toMatch(/no memory database/)
+  })
+
+  test('changes send the request header and camelCase, and read the backend names', async () => {
+    const calls = fake({ user: anna(), temporaryPassword: 'secret-once' }, 201)
     const created = await area.createUser({ username: 'anna', firstName: 'Anna', lastName: 'Berg', email: 'anna@example.org', roleSets: ['factory-reader'] })
-    expect(created.temporaryPassword).toBe('secret-once')
+    expect(created).toEqual({ user: { ...anna(), roleSets: annaSets }, temporaryPassword: 'secret-once' })
     expect(calls[0]).toMatchObject({ url: '/api/users', method: 'POST', body: { username: 'anna', firstName: 'Anna', lastName: 'Berg', email: 'anna@example.org', roleSets: ['factory-reader'] } })
     expect(calls[0].headers['X-XANA-Request']).toBe('1')
 
-    const more = fake({ id: 'a/b', username: 'x', role_sets: [] })
-    await area.setUserRoles('a/b', ['kms-deployer'])
-    await area.disableUser('a/b')
-    await area.enableUser('a/b')
+    // Role sets, disable and enable answer `{user}`.
+    const more = fake({ user: anna({ enabled: false }) })
+    expect(await area.setUserRoles('a/b', ['kms-deployer'])).toEqual({ ...anna({ enabled: false }), roleSets: annaSets })
+    expect((await area.disableUser('a/b')).enabled).toBe(false)
+    expect((await area.enableUser('a/b')).username).toBe('anna')
     expect(more.map((c) => [c.method, c.url, c.body])).toEqual([
       ['PUT', '/api/users/a%2Fb/roles', { roleSets: ['kms-deployer'] }],
       ['POST', '/api/users/a%2Fb/disable', undefined],
       ['POST', '/api/users/a%2Fb/enable', undefined],
     ])
-    const reset = fake({ temporary_password: 'again' })
-    expect(await area.resetUserPassword('7')).toEqual({ temporaryPassword: 'again' })
+    const reset = fake({ user: anna(), temporaryPassword: 'again' })
+    expect(await area.resetUserPassword('7')).toEqual({ user: { ...anna(), roleSets: annaSets }, temporaryPassword: 'again' })
     expect(reset[0]).toMatchObject({ method: 'POST', url: '/api/users/7/reset-password' })
     const removed = fake(null, 204)
     expect(await area.deleteUser('7', { confirm: 'anna' })).toBeUndefined()
     expect(removed[0]).toMatchObject({ method: 'DELETE', url: '/api/users/7', body: { confirm: 'anna' } })
   })
 
+  test('snake_case names are not read: the backend sends none', async () => {
+    fake({ user: { id: '9', username: 'anna', role_sets: { 'factory-reader': { state: 'held', missing: [] } } }, temporary_password: 'guessed' })
+    const created = await area.createUser({ username: 'anna' })
+    expect(created.temporaryPassword).toBeUndefined()
+    expect(created.user.roleSets).toEqual([])
+  })
+
+  test('an invalid field: the backend names it in the details', async () => {
+    fake({ error: { kind: 'invalid', message: 'The e-mail is required.', details: { field: 'email' } } }, 422)
+    await expect(area.createUser({ username: 'anna' })).rejects.toMatchObject({ kind: 'invalid', message: 'The e-mail is required.', details: { field: 'email' } })
+  })
+
+  test('the session status says whether the operator may manage users, in the backend names', async () => {
+    fake({ valid: true, user: { username: 'tenant-admin' }, may_manage_users: true, manage_users_role: 'realm role Tenant-Admin' })
+    expect(await bindArea('session', backend.session).getSession()).toMatchObject({ valid: true, mayManageUsers: true, manageUsersRole: 'realm role Tenant-Admin' })
+  })
+
   test('a refusal keeps the backend kind and message', async () => {
-    fake({ error: { kind: 'conflict', message: 'The username or e-mail is taken.' } }, 409)
-    await expect(area.createUser({ username: 'anna' })).rejects.toMatchObject({ area: 'users', kind: 'conflict', message: 'The username or e-mail is taken.' })
+    fake({ error: { kind: 'conflict', message: 'The username is taken.' } }, 409)
+    await expect(area.createUser({ username: 'anna' })).rejects.toMatchObject({ area: 'users', kind: 'conflict', message: 'The username is taken.' })
   })
 })

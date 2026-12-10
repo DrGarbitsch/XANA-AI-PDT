@@ -113,7 +113,7 @@ const ARGS = {
   'entities.getAttributeStatus': () => ['urn:m'],
   'entities.listTypesAt': () => ['2026-01-01T00:00:00Z'],
   'entities.queryEntitiesAt': () => ['2026-01-01T00:00:00Z', { type: 'Machine' }],
-  // Hand-written from the spec until the backend serves /api/users (see each fixture's note).
+  // Recorded with scripts/record-users-fixtures.mjs, as the local realm's tenant superuser.
   'users.listUsers': () => [{ first: 0, max: 25 }],
   'users.createUser': () => [{ username: 'anna', firstName: 'Anna', lastName: 'Berg', email: 'anna@example.org', roleSets: ['factory-reader'] }],
   'users.setUserRoles': (f) => [f.path.split('/')[3], ['factory-admin', 'kms-deployer']],
@@ -168,14 +168,32 @@ describe('backend source matches the documented shapes (recorded backend)', () =
     replay(fixture)
     const answer = await bindArea('users', backend.users).listUsers()
     expect(checkShape(answer, SHAPES.users.listUsers)).toEqual([])
-    expect(answer).toMatchObject({ configured: false, reason: fixture.body.reason, users: [], roleSets: [] })
+    expect(answer).toMatchObject({ configured: false, reason: fixture.body.reason, users: [] })
+    expect(answer.roleSets.map((s) => s.id)).toEqual(['factory-admin', 'factory-reader', 'kms-deployer'])
   })
 
   test('users.listUsers: a partial role set names the missing roles', async () => {
     replay(fixtures['users.listUsers'])
     const { users } = await bindArea('users', backend.users).listUsers()
-    expect(users.find((u) => u.username === 'mary.smith').roleSets[0]).toEqual({ set: 'factory-admin', status: 'partial', missing: ['Factory-Admin on fuseki'] })
-    expect(users.find((u) => u.username === 'admin')).toMatchObject({ tenantAdmin: true })
+    // The local realm's operator holds Factory-Admin on scorpio only.
+    expect(users.find((u) => u.username === 'operator').roleSets[0]).toEqual({ set: 'factory-admin', status: 'partial', missing: ['Factory-Admin on fuseki'] })
+    expect(users.find((u) => u.username === 'tenant-admin')).toMatchObject({ tenantAdmin: true })
+  })
+
+  test('users: a recorded temporary password is a placeholder, never a real one', () => {
+    for (const key of ['users.createUser', 'users.resetUserPassword']) {
+      expect(fixtures[key].body.temporaryPassword, key).toBe('TEMPORARY-PASSWORD-PLACEHOLDER')
+      expect(fixtures[key].note, key).toMatch(/placeholder/i)
+    }
+  })
+
+  test('users: role sets, disable and enable answer the changed user', async () => {
+    for (const [key, op] of [['users.setUserRoles', 'setUserRoles'], ['users.disableUser', 'disableUser'], ['users.enableUser', 'enableUser']]) {
+      const fixture = fixtures[key]
+      replay(fixture)
+      const user = await bindArea('users', backend.users)[op](...ARGS[key](fixture))
+      expect(user, key).toMatchObject({ id: fixture.body.user.id, username: fixture.body.user.username, enabled: fixture.body.user.enabled })
+    }
   })
 
   test('a recorded run carries steps of every analysis node and the state data the run view reads', async () => {

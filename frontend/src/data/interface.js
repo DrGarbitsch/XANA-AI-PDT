@@ -622,7 +622,7 @@ export const SHAPES = {
     getAction: kmsAction,
   },
   users: {
-    // Off (`configured: false`, with the reason): no role sets and no users.
+    // Off (`configured: false`, with the reason): the role sets, but no users.
     listUsers: {
       configured: 'boolean', reason: '?string',
       roleSets: [{ id: 'string', name: 'string', roles: [roleRef] }],
@@ -633,7 +633,8 @@ export const SHAPES = {
     setUserRoles: managedUser,
     disableUser: managedUser,
     enableUser: managedUser,
-    resetUserPassword: { temporaryPassword: 'string' },
+    // A new temporary password, in this answer only; the user then has a password change pending.
+    resetUserPassword: { user: managedUser, temporaryPassword: 'string' },
     deleteUser: nothing,
     // The latest 50, newest first; `detail` says why there are none, such as no memory database.
     listUserActions: {

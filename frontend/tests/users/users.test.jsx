@@ -230,7 +230,7 @@ describe('create a user', () => {
     await user.type(within(dialog).getByLabelText(/^Last name/), 'Smith')
     await user.type(within(dialog).getByLabelText(/^E-mail/), 'john2@example.org')
     await user.click(within(dialog).getByRole('button', { name: 'Create user' }))
-    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Not created: The username or e-mail is taken.')
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('Not created: The username is taken.')
     expect(within(dialog).getByLabelText(/^Username/)).toHaveValue('john.smith')
     await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()

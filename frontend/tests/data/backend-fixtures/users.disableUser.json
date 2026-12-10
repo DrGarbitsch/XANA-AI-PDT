@@ -1,29 +1,33 @@
 {
-  "note": "Hand-written from the spec (tenant-user-management), not recorded; re-record with scripts/record-backend-fixtures.mjs once the backend serves /api/users.",
   "method": "POST",
-  "path": "/api/users/8f1c2e4a-0000-4000-8000-000000000001/disable",
+  "path": "/api/users/c70055da-7758-442a-a914-2470889ba5d7/disable",
   "status": 200,
   "body": {
-    "id": "8f1c2e4a-0000-4000-8000-000000000001",
-    "username": "anna",
-    "first_name": "Anna",
-    "last_name": "Berg",
-    "email": "anna@example.org",
-    "enabled": false,
-    "password_change_pending": true,
-    "tenant_admin": false,
-    "role_sets": {
-      "factory-admin": {
-        "state": "none",
-        "missing": []
-      },
-      "factory-reader": {
-        "state": "held",
-        "missing": []
-      },
-      "kms-deployer": {
-        "state": "none",
-        "missing": []
+    "user": {
+      "id": "c70055da-7758-442a-a914-2470889ba5d7",
+      "username": "recorded-mxi6164t",
+      "firstName": "Anna",
+      "lastName": "Berg",
+      "email": "recorded-mxi6164t@example.org",
+      "enabled": false,
+      "passwordChangePending": true,
+      "tenantAdmin": false,
+      "roleSets": {
+        "factory-admin": {
+          "state": "held",
+          "missing": []
+        },
+        "factory-reader": {
+          "state": "none",
+          "missing": [
+            "Factory-Reader on scorpio",
+            "Factory-Reader on fuseki"
+          ]
+        },
+        "kms-deployer": {
+          "state": "held",
+          "missing": []
+        }
       }
     }
   }

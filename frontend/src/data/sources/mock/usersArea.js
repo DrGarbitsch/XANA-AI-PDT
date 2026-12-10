@@ -26,11 +26,13 @@ import { applyControls, currentControls } from './controls'
 
 export const TENANT_ADMIN_ROLE = 'Tenant-Admin'
 export const NO_RIGHT = `Only an operator with the realm role ${TENANT_ADMIN_ROLE} can manage users.`
-export const NOT_SET_UP = 'the user management client is not set up.'
-export const SIGN_IN_OFF = 'sign-in is off.'
+// The backend's reasons and messages, word for word.
+export const NOT_SET_UP = 'User management is not configured: the user management client is not set up.'
+export const SIGN_IN_OFF = 'User management is not configured: sign-in is off.'
 export const READ_ONLY = 'Tenant superusers are managed by the installer.'
 export const PROVIDER_DOWN = 'The identity provider could not be reached.'
-export const NO_DATABASE = 'User management is only written to the log: there is no memory database.'
+export const NO_DATABASE = "There is no memory database: user management is only written to the backend's log."
+export const NO_USER = 'There is no such user.'
 const MAX_PAGE = 100
 const RECORD_SIZE = 50
 
@@ -45,8 +47,9 @@ export const ROLE_SETS = [
   { id: 'kms-deployer', name: 'KMS deployer', roles: [ref('kms-admin')] },
 ]
 
+const KNOWN = 'factory-admin, factory-reader and kms-deployer'
 const rolesOf = (...ids) => ids.flatMap((id) => ROLE_SETS.find((s) => s.id === id).roles.map(key))
-const err = (kind, message) => new DataError('users', kind, message)
+const err = (kind, message, details) => new DataError('users', kind, message, details)
 const settings = () => ({ ...(currentControls().users ?? {}) })
 
 const person = (username, firstName, lastName, extra = {}) => ({
@@ -117,9 +120,9 @@ function guarded(caller, entry, change) {
       setsBefore: before, setsAfter: after.sets ?? null, outcome, message,
     }, ...s.actions].slice(0, RECORD_SIZE)
   }
-  if (!authEnabled) throw err('conflict', `User management is not configured: ${SIGN_IN_OFF}`)
+  if (!authEnabled) throw err('conflict', SIGN_IN_OFF)
   if (!who.tenantAdmin) { note('refused', NO_RIGHT); throw err('unauthorized', NO_RIGHT) }
-  if (settings().notConfigured) throw err('conflict', `User management is not configured: ${NOT_SET_UP}`)
+  if (settings().notConfigured) throw err('conflict', NOT_SET_UP)
   try {
     return change(note)
   } catch (error) {
@@ -134,7 +137,7 @@ function provider() {
 
 function target(id) {
   const u = data().users.find((x) => x.id === id)
-  if (!u) throw err('not_found', 'No such user.')
+  if (!u) throw err('not_found', NO_USER)
   return u
 }
 
@@ -144,7 +147,7 @@ function changeable(u, who) {
 
 function knownSets(ids) {
   const unknown = (ids ?? []).filter((id) => !ROLE_SETS.some((s) => s.id === id))
-  if (unknown.length) throw err('invalid', `Unknown role set: ${unknown.join(', ')}.`)
+  if (unknown.length) throw err('invalid', `There is no role set ${unknown[0]}. The role sets are ${KNOWN}.`)
   return [...new Set(ids ?? [])]
 }
 
@@ -166,7 +169,8 @@ export function createUsersArea({ caller }) {
 
   const listUsers = ({ search, first = 0, max = USERS_PAGE_SIZE } = {}) => {
     const { authEnabled } = currentControls()
-    const off = (reason) => ({ configured: false, reason, roleSets: [], users: [], total: 0, more: false, first: 0, max: 0 })
+    // Off, the backend still names the role sets.
+    const off = (reason) => ({ configured: false, reason, roleSets: structuredClone(ROLE_SETS), users: [], total: 0, more: false, first: 0, max: USERS_PAGE_SIZE })
     if (!authEnabled) return off(SIGN_IN_OFF)
     const me = who()
     if (!me.signedIn) throw err('unauthorized', 'Sign in to manage users.')
@@ -189,15 +193,14 @@ export function createUsersArea({ caller }) {
   const createUser = (input = {}) => guarded(who, { action: 'create', username: input.username }, (note) => {
     const sets = knownSets(input.roleSets)
     for (const [field, label] of FIELDS) {
-      if (!String(input[field] ?? '').trim()) throw err('invalid', `The ${label} is required.`)
+      if (!String(input[field] ?? '').trim()) throw err('invalid', `The ${label} is required.`, { field })
     }
-    if (!EMAIL.test(input.email.trim())) throw err('invalid', 'The e-mail is not a valid address.')
+    if (!EMAIL.test(input.email.trim())) throw err('invalid', 'The e-mail is not valid.', { field: 'email' })
     provider()
     const username = input.username.trim().toLowerCase()
     const email = input.email.trim()
-    if (data().users.some((u) => u.username === username || u.email.toLowerCase() === email.toLowerCase())) {
-      throw err('conflict', 'The username or e-mail is taken.')
-    }
+    if (data().users.some((u) => u.email.toLowerCase() === email.toLowerCase())) throw err('conflict', 'The e-mail is taken.')
+    if (data().users.some((u) => u.username === username)) throw err('conflict', 'The username is taken.')
     const s = data()
     const user = person(username, input.firstName.trim(), input.lastName.trim(), {
       id: `u-new-${++s.seq}`, email, passwordChangePending: true, roles: rolesOf(...sets),
@@ -214,7 +217,7 @@ export function createUsersArea({ caller }) {
     let u = null
     try { u = target(id) } catch { /* recorded below */ }
     return guarded(who, { action, target: u }, (note) => {
-      if (!u) throw err('not_found', 'No such user.')
+      if (!u) throw err('not_found', NO_USER)
       changeable(u, me)
       const result = apply(u)
       note('succeeded', null, { sets: setsHeld(u) })
@@ -240,10 +243,10 @@ export function createUsersArea({ caller }) {
     enableUser: withControls((id) => change('enable', id, (u) => { keep(u, { enabled: true }); return view(u) })),
     resetUserPassword: withControls((id) => change('reset_password', id, (u) => {
       keep(u, { passwordChangePending: true })
-      return { temporaryPassword: temporaryPassword() }
+      return { user: view(u), temporaryPassword: temporaryPassword() }
     })),
     deleteUser: withControls((id, { confirm } = {}) => change('delete', id, (u) => {
-      if (confirm !== u.username) throw err('invalid', `Type the username ${u.username} to delete this user.`)
+      if (confirm !== u.username) throw err('invalid', "Type the user's username to confirm the deletion.", { field: 'confirm' })
       provider()
       data().users = data().users.filter((x) => x.id !== u.id)
       return undefined

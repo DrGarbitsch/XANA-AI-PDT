@@ -18,100 +18,94 @@ import { request, seg } from './http'
 /**
  * User management through the backend's `/api/users` routes (for a tenant superuser; the backend checks).
  *
- * The backend's field names are read here and nowhere else: `request` turns snake_case keys of its answers into
- * camelCase, and the functions below give the interface's shapes (see `SHAPES.users` in interface.js). These routes
- * take their request bodies in camelCase (`firstName`, `roleSets`). Values, such as a role set's identifier, are
- * never changed.
+ * The backend's field names are read here and nowhere else. These routes answer in camelCase (`firstName`,
+ * `roleSets`, `temporaryPassword`) and take their request bodies in camelCase, so their answers are read as they
+ * come (`raw`): a role set's identifier is a key of a user's `roleSets` and must stay as it is. The functions below
+ * give the interface's shapes (see `SHAPES.users` in interface.js).
  */
 
 const AREA = 'users'
+const RAW = { raw: true }
 const list = (value) => (Array.isArray(value) ? value : [])
 
-/** How a role reads: `Factory-Admin on scorpio`, or `realm role kms-admin`. */
-const labelOf = ({ role, client }) => (client ? `${role} on ${client}` : `realm role ${role}`)
-
 /** A role of a role set: a client role, or a realm role (`client` null), with how it reads. */
-function roleRef(r = {}) {
-  const ref = { role: r.role ?? r.name, client: r.client ?? r.clientId ?? null }
-  return { ...ref, label: r.label ?? labelOf(ref) }
-}
+const roleRef = ({ client, role, label }) => ({ role, client, label })
 
-/** A user's role sets, as a list in the backend's order; the backend may key them by set. */
-function userSets(sets) {
-  const entries = Array.isArray(sets) ? sets.map((s) => [s.set ?? s.id, s]) : Object.entries(sets ?? {})
-  return entries.map(([set, s]) => ({
-    set,
-    status: s.status ?? s.state,
-    missing: list(s.missing).map((m) => (typeof m === 'string' ? m : roleRef(m).label)),
-  }))
-}
+/** A user's role sets, which the backend keys by set id, as a list in the backend's order. */
+const userSets = (sets) => Object.entries(sets ?? {}).map(([set, { state, missing }]) => ({ set, status: state, missing: list(missing) }))
 
-/** A user as listed: its role sets held, partial (with the missing roles) or none. */
-export function userFromBackend(u = {}) {
+/** A user as the backend answers it: its role sets held, partial (with the labels of the missing roles) or none. */
+export function userFromBackend(u) {
   return {
     id: u.id,
     username: u.username,
     firstName: u.firstName ?? null,
     lastName: u.lastName ?? null,
     email: u.email ?? null,
-    enabled: u.enabled !== false,
-    passwordChangePending: Boolean(u.passwordChangePending),
-    tenantAdmin: Boolean(u.tenantAdmin),
+    enabled: u.enabled,
+    passwordChangePending: u.passwordChangePending,
+    tenantAdmin: u.tenantAdmin,
     roleSets: userSets(u.roleSets),
   }
 }
 
-export function usersFromBackend(answer = {}) {
+/** The list; off (`configured: false`), the backend still names the role sets and says why in `reason`. */
+export function usersFromBackend(answer) {
   return {
-    configured: Boolean(answer.configured),
+    configured: answer.configured,
     reason: answer.reason ?? null,
-    roleSets: list(answer.roleSets).map((s) => ({ id: s.id, name: s.name ?? s.id, roles: list(s.roles).map(roleRef) })),
+    roleSets: list(answer.roleSets).map((s) => ({ id: s.id, name: s.name, roles: list(s.roles).map(roleRef) })),
     users: list(answer.users).map(userFromBackend),
-    total: answer.total ?? list(answer.users).length,
-    more: Boolean(answer.more),
-    first: answer.first ?? 0,
-    max: answer.max ?? list(answer.users).length,
+    total: answer.total,
+    more: answer.more,
+    first: answer.first,
+    max: answer.max,
   }
 }
 
-export function actionFromBackend(a = {}) {
+/** An entry of the record; the backend sends every field, `null` where it has nothing. */
+export function actionFromBackend(a) {
   return {
     at: a.at,
-    operatorId: a.operatorId ?? null,
-    operatorUsername: a.operatorUsername ?? null,
-    targetId: a.targetId ?? null,
-    targetUsername: a.targetUsername ?? null,
+    operatorId: a.operatorId,
+    operatorUsername: a.operatorUsername,
+    targetId: a.targetId,
+    targetUsername: a.targetUsername,
     action: a.action,
-    setsBefore: a.setsBefore ?? null,
-    setsAfter: a.setsAfter ?? null,
+    setsBefore: a.setsBefore,
+    setsAfter: a.setsAfter,
     outcome: a.outcome,
-    message: a.message ?? null,
+    message: a.message,
   }
 }
+
+/** A changed user, which the backend answers as `{user}`. */
+const changed = async (path) => userFromBackend((await request(AREA, 'POST', path, RAW)).user)
 
 export const users = {
   listUsers: async ({ search, first, max } = {}) =>
-    usersFromBackend(await request(AREA, 'GET', '/api/users', { params: { search, first, max } })),
+    usersFromBackend(await request(AREA, 'GET', '/api/users', { params: { search, first, max }, ...RAW })),
+  // The temporary password is in this answer only.
   createUser: async ({ username, firstName, lastName, email, roleSets = [] } = {}) => {
-    const answer = await request(AREA, 'POST', '/api/users', {
-      body: { username, firstName, lastName, email, roleSets },
+    const { user, temporaryPassword } = await request(AREA, 'POST', '/api/users', {
+      body: { username, firstName, lastName, email, roleSets }, ...RAW,
     })
-    return { user: userFromBackend(answer?.user), temporaryPassword: answer?.temporaryPassword }
+    return { user: userFromBackend(user), temporaryPassword }
   },
   setUserRoles: async (id, roleSets = []) =>
-    userFromBackend(await request(AREA, 'PUT', `/api/users/${seg(id)}/roles`, { body: { roleSets } })),
-  disableUser: async (id) => userFromBackend(await request(AREA, 'POST', `/api/users/${seg(id)}/disable`)),
-  enableUser: async (id) => userFromBackend(await request(AREA, 'POST', `/api/users/${seg(id)}/enable`)),
+    userFromBackend((await request(AREA, 'PUT', `/api/users/${seg(id)}/roles`, { body: { roleSets }, ...RAW })).user),
+  disableUser: (id) => changed(`/api/users/${seg(id)}/disable`),
+  enableUser: (id) => changed(`/api/users/${seg(id)}/enable`),
   resetUserPassword: async (id) => {
-    const answer = await request(AREA, 'POST', `/api/users/${seg(id)}/reset-password`)
-    return { temporaryPassword: answer?.temporaryPassword }
+    const { user, temporaryPassword } = await request(AREA, 'POST', `/api/users/${seg(id)}/reset-password`, RAW)
+    return { user: userFromBackend(user), temporaryPassword }
   },
   // The username typed by the superuser, which the backend compares with the user's.
   deleteUser: async (id, { confirm } = {}) => {
     await request(AREA, 'DELETE', `/api/users/${seg(id)}`, { body: { confirm } })
   },
   listUserActions: async () => {
-    const answer = await request(AREA, 'GET', '/api/users/actions')
-    return { actions: list(answer?.actions).map(actionFromBackend), detail: answer?.detail ?? null }
+    const { actions, detail } = await request(AREA, 'GET', '/api/users/actions', RAW)
+    return { actions: list(actions).map(actionFromBackend), detail: detail ?? null }
   },
 }
