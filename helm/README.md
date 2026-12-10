@@ -198,7 +198,7 @@ Every key is in `environment/default.yaml`, in its section. Each setting becomes
 | `keycloakRealm` | `KEYCLOAK_REALM` | `iff` |
 | `keycloakClientId` | `KEYCLOAK_CLIENT_ID` | `scorpio` |
 | `factoryId` | `FACTORY_ID` | |
-| `keycloakServiceClientId` | `KEYCLOAK_SERVICE_CLIENT_ID` | |
+| `keycloakServiceClientId` | `KEYCLOAK_SERVICE_CLIENT_ID` | `xana` when `keycloakUrl` is set and `KEYCLOAK_SERVICE_CLIENT_SECRET` is found |
 | `ngsiUrl` | `NGSI_URL` | `http://scorpio-all-in-one-runner.iff.svc.cluster.local:9090` |
 | `ngsiTenant` | `NGSI_TENANT` | |
 | `ngsiContextUrl` | `NGSI_CONTEXT_URL` | |
@@ -316,7 +316,11 @@ The frontend's nginx configuration is in a ConfigMap, mounted over the image's t
 
 Sign-in uses `keycloakUrl`, Keycloak's external address with `/auth` if it has it, for example `https://keycloak.example.org/auth`. Tokens must match the issuer that Scorpio checks, so don't use the in-cluster address. The platform's `scorpio` client in realm `iff` is used by default.
 
-The context broker's check, in the System screen and `/api/diagnostics`, asks its health endpoint `/q/health/ready` without a token, so it says only whether the broker is up; the MQTT broker's check is whether it can be reached. What the signed-in operator may do is listed apart, under *Your access*, and never makes the platform degraded: an operator without `Factory-Admin` or `Factory-Reader` on client `scorpio` gets no read access, and without `Factory-Admin` no write access, and the broker isn't asked for them. An operator with a read role is checked with their token at `…/ngsi-ld/v1/types`; when the broker refuses it, the access entry shows the status, the address, whether a token was sent, and the start of the broker's answer (its `title` and `detail`, or its first 300 characters), with secrets masked. The usual causes, in order: `keycloakUrl` isn't the issuer the broker checks, which is Keycloak's external address; the user has no role on client `scorpio`; `ngsiTenant` names a tenant that doesn't exist. A dataspace without `gatewayUrl`, a client or a participant credential, and IFRIC without `ifricUrl`, are *not configured*: neutral, and not part of the overall health.
+Each operator signs in with a session of their own, held in the backend's memory and named by an HttpOnly cookie in their browser; signing out ends only theirs. With sign-in on, every route under `/api` needs a session, and every change the header `X-XANA-Request: 1`, which the UI sends. The cookie is marked Secure when the browser reached the UI over HTTPS: the UI's nginx passes on the Ingress's `X-Forwarded-Proto`, so keep TLS at the Ingress (`ingressTlsSecret`). Sessions don't survive a restart of the backend, so an upgrade signs everyone out once, and the UI shows the sign-in screen. The chart runs one backend replica; sessions are not shared between processes. A script signs in as described in [Sign-in](../backend/README.md#sign-in).
+
+Machine events and live updates use only the service client under sign-in, never an operator's token. The platform creates one, the confidential client `xana` (DigitalTwin, `keycloak-xana-user-management`), whose secret is in Secret `keycloak-client-secret-xana` (key `CLIENT_SECRET`) in `platformNamespace`. The default environment reads it there when deploying, and with `keycloakUrl` set and `keycloakServiceClientId` empty, the backend gets `KEYCLOAK_SERVICE_CLIENT_ID=xana`. When the Secret isn't found, the deploy goes on without a service client, and `NOTES` says that machine events and live updates are off until the platform has the client. Another client, with `keycloakServiceClientId` and `KEYCLOAK_SERVICE_CLIENT_SECRET` from the shell or the environment file, wins. `helmfile template` without a cluster renders with no service client set. With sign-in off a service client is of no use, and a secret found is left out.
+
+The context broker's check, in the System screen and `/api/diagnostics`, asks its health endpoint `/q/health/ready` without a token, so it says only whether the broker is up; the MQTT broker's check is whether it can be reached. What the operator who looks may do is listed apart, under *Your access*, checked with their own token, and never makes the platform degraded: an operator without `Factory-Admin` or `Factory-Reader` on client `scorpio` gets no read access, and without `Factory-Admin` no write access, and the broker isn't asked for them. An operator with a read role is checked with their token at `…/ngsi-ld/v1/types`; when the broker refuses it, the access entry shows the status, the address, whether a token was sent, and the start of the broker's answer (its `title` and `detail`, or its first 300 characters), with secrets masked. The usual causes, in order: `keycloakUrl` isn't the issuer the broker checks, which is Keycloak's external address; the user has no role on client `scorpio`; `ngsiTenant` names a tenant that doesn't exist. A dataspace without `gatewayUrl`, a client or a participant credential, and IFRIC without `ifricUrl`, are *not configured*: neutral, and not part of the overall health.
 
 The Data Explorer reads history from `pgrestUrl`. Set `ngsiContextUrl` if operators or the agent's lookups use short names on data with full IRIs.
 
@@ -326,24 +330,17 @@ The IFRIC registry uses `ifricUrl`, including its port, and `factoryId`.
 
 Alerts use `alertaUrl`, which must end in `/api`, and `ALERTA_API_KEY`.
 
-Machine events use `callbackBaseUrl`, the backend as Scorpio reaches it from `iff`, filled in as `http://xana-pdt-backend.xana-pdt.svc.cluster.local:8000`, and `EVENT_WEBHOOK_SECRET`; empty `callbackBaseUrl` turns them off. With nobody signed in, they need a Keycloak client with a service account and read access to Scorpio: `keycloakServiceClientId` and `KEYCLOAK_SERVICE_CLIENT_SECRET`. The platform has no such client, so one has to be created. On data with full IRIs, set `machineWatchType` and `machineWatchAttributes` to the platform's names, with `status` in full. Alerts need the plugin loaded in Alerta, which the platform's chart doesn't do. See [Machine events](../backend/README.md#machine-events).
+Machine events use `callbackBaseUrl`, the backend as Scorpio reaches it from `iff`, filled in as `http://xana-pdt-backend.xana-pdt.svc.cluster.local:8000`, and `EVENT_WEBHOOK_SECRET`; empty `callbackBaseUrl` turns them off. Under sign-in they need the service client, a Keycloak client with a service account and read access to Scorpio: by default the platform's `xana` (see above), or `keycloakServiceClientId` and `KEYCLOAK_SERVICE_CLIENT_SECRET`. On data with full IRIs, set `machineWatchType` and `machineWatchAttributes` to the platform's names, with `status` in full. Alerts need the plugin loaded in Alerta, which the platform's chart doesn't do. See [Machine events](../backend/README.md#machine-events).
 
 Finished runs move to incident history after `autoArchiveAfterS` seconds without a change; `0` turns it off.
 
 Value hints read `fusekiUrl` and `fusekiDataset`. Set `fusekiGraphBase` to `http://<Fuseki's external host>/<realm>`, as the platform names its graphs after that host.
 
-Live updates use `mqttBrokerUrl`, `mqttMgmtUrl` and, if Scorpio reaches the broker at another address, `mqttBrokerNotifyUrl`. Operators need `Factory-Admin` or `Factory-Reader` on client `scorpio`. A page served from another address than the UI's needs `wsAllowedOrigins`.
+Live updates use `mqttBrokerUrl`, `mqttMgmtUrl` and, if Scorpio reaches the broker at another address, `mqttBrokerNotifyUrl`. The subscription is the service client's, which needs `Factory-Admin` or `Factory-Reader` on client `scorpio`; each operator's stream needs one of them too. A page served from another address than the UI's needs `wsAllowedOrigins`.
 
 Traces go to Langfuse's own service unless `langfuseHost` names your server. Without the two Langfuse keys nothing is traced.
 
-> **Warning: use TLS, and restrict who can reach the UI and the backend.** With no TLS Secret (`ingressTlsSecret`, empty outside `production`), the operator's password crosses the Ingress in plain HTTP. The backend also doesn't know who is calling. So while anyone is signed in, anyone who can reach it can:
->
-> - pass the sign-in screen without credentials;
-> - start runs that use the operator's token;
-> - read the operator's name and e-mail;
-> - sign the operator out, or replace the session with their own.
->
-> See [Sign-in](../backend/README.md#sign-in).
+> **Warning: use TLS.** With no TLS Secret (`ingressTlsSecret`, empty outside `production`), the operator's password and the session cookie cross the Ingress in plain HTTP, and the cookie isn't marked Secure. See [Sign-in](../backend/README.md#sign-in).
 
 ### Language model
 
@@ -394,7 +391,7 @@ A `namespace` is `$namespace` (XANA's own, the release's namespace, `xana-pdt`),
 |---|---|---|---|
 | `xana-pdt-credentials` | XANA's own | `$namespace` (`xana-pdt`) | `EVENT_WEBHOOK_SECRET`, `SETTINGS_ENCRYPTION_KEY`, `GATEWAY_CLIENT_SECRET`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `LANGFUSE_PUBLIC_KEY`, `LANGFUSE_SECRET_KEY`, by variable name |
 | `alerta` | the platform's | `$platformNamespace` (`iff`) | `ALERTA_API_KEY` (key `alerta-admin-key`) |
-| `keycloak-client-secret-xana` | the platform's | `$platformNamespace` | `KEYCLOAK_SERVICE_CLIENT_SECRET` (key `CLIENT_SECRET`), a commented example to add with `keycloakServiceClientId` |
+| `keycloak-client-secret-xana` | the platform's | `$platformNamespace` | `KEYCLOAK_SERVICE_CLIENT_SECRET` (key `CLIENT_SECRET`), of the platform's client `xana`; found, with `keycloakUrl` set and no `keycloakServiceClientId`, the ID is `xana` |
 | `ngb.acid-cluster.credentials` (`databaseCredentialsSecret`) | the platform's | `databaseCredentialsNamespace`, default `$platformNamespace` | `DATABASE_USERNAME`, `DATABASE_PASSWORD`; `$namespace` reads a copy kept in `xana-pdt` |
 
 So changing `namespace`, `platformNamespace` or `databaseCredentialsNamespace` moves the matching lookups. A lookup that finds nothing leaves the variable unset; that stops `apply` only if something needs it, naming the Secret it read. `NOTES` after `apply` lists what was read and what wasn't.
@@ -419,7 +416,7 @@ The checks the backend makes when it starts are made by the chart when deploying
 
 - `gatewayUrl` needs `SETTINGS_ENCRYPTION_KEY`, which has to be a Fernet key (the message gives the command), and `gatewayKeycloakUrl`;
 - `callbackBaseUrl` needs `EVENT_WEBHOOK_SECRET` (`openssl rand -hex 32`; or empty `callbackBaseUrl` for no machine events);
-- `keycloakServiceClientId` and `KEYCLOAK_SERVICE_CLIENT_SECRET` go together, and the ID needs `keycloakUrl`;
+- `keycloakServiceClientId` and `KEYCLOAK_SERVICE_CLIENT_SECRET` go together (a secret alone, with `keycloakUrl`, takes the ID `xana`), and the ID needs `keycloakUrl`;
 - the two Langfuse keys go together, and `LANGFUSE_HOST` and `LANGFUSE_BASE_URL` must name the same address;
 - `llmProvider: anthropic` needs `ANTHROPIC_API_KEY`; `llmProvider: openai` needs `OPENAI_API_KEY` or `openaiBaseUrl`;
 - `alertaUrl` ends in `/api`; `fusekiDataset` and the table names are plain names; the API keys and `EVENT_WEBHOOK_SECRET` have no spaces.

@@ -2,7 +2,7 @@
 
 Python 3.12 / FastAPI backend of XANA AI PDT. It is built in phases (issue #12). Today it provides:
 - the service runtime: configuration, language model selection, and a health report of every dependency;
-- sign-in through Keycloak, and the operator's token for the context broker ([Sign-in](#sign-in));
+- sign-in through Keycloak, one session per operator, and each request's operator's token for the platform ([Sign-in](#sign-in));
 - the incident memory database and its migrations;
 - the Data Explorer's routes on the context broker and the attribute history ([Data Explorer](#data-explorer));
 - runs that operators start, clarify, confirm or reject, stop and archive, with a live stream and the incident history ([API](#api));
@@ -30,11 +30,11 @@ A problem on a machine starts a run by itself. `POST /events/ngsi` and `POST /ev
 - **Who may call:** whoever presents `EVENT_WEBHOOK_SECRET` as `Authorization: Bearer <secret>`. Without one set, every call is refused. Whoever may read subscriptions from the broker can read the secret.
 - **The subscription:** with `CALLBACK_BASE_URL`, the backend as the broker reaches it, it keeps `urn:ngsi-ld:Subscription:XanaPDT:MachineWatch`. It needs an identity when sign-in is on, tries again until it has one, and updates what exists after a restart. It isn't deleted on shutdown. The `machine_events` check in the health report gives its state.
 - **Platform data:** `MACHINE_WATCH_TYPE` and `MACHINE_WATCH_ATTRIBUTES` say what it watches, as short names under `NGSI_CONTEXT_URL` or as full IRIs. **`status` is a term of NGSI-LD's core context, and the broker keeps that meaning under any context, so on data with full IRIs, name it in full.** A wrong type or attribute matches nothing, and the check still says `ok`. This hasn't been tried on the real platform. **In a tenant, expect nothing to be delivered:** with `NGSI_TENANT` the broker reads a subscription's context from its default tenant only, and drops every notification unless the same context is subscribed there too, so the check is `degraded`.
-- **The identity:** `KEYCLOAK_SERVICE_CLIENT_ID` and `KEYCLOAK_SERVICE_CLIENT_SECRET` name a client with a service account, which needs read access to the broker. Without one, the signed-in operator's token is used. Triggered runs and the subscription use this, also after a restart. Runs that operators start and routes under `/api` never do.
+- **The identity:** `KEYCLOAK_SERVICE_CLIENT_ID` and `KEYCLOAK_SERVICE_CLIENT_SECRET` name a client with a service account, which needs read access to the broker (`Factory-Reader` on client `scorpio`); on the platform it is client `xana`, which the chart takes by default. Triggered runs and the subscription use only this, also after a restart, never an operator's token: an operator signing in or out changes nothing. Without one and with sign-in on, the subscription is `not_configured` and says so, and events still start runs, whose platform calls carry no token. Runs that operators start and routes under `/api` never use it.
 - **What starts a run:** every event, unless a run that an event started for that machine is still in its first analysis, until it completes, fails, is stopped or pauses for the operator. Paused runs and runs an operator started hold nothing up. From the broker: each entity with an ID, with no comparison against values reported before, as the broker notifies every write. From an alert: one that isn't a repeat, not `ok`, `normal`, `up`, `cleared`, `informational`, `debug` or `trace`, and not `closed`, `expired`, `shelved` or `blackout`. An operator can still start a second run on a machine.
 - **When things fail:** a full queue answers 503. While the memory database is down, the event waits. Data it refuses for what it is, or its size, is dropped and logged, and anything else is tried again. A body over 10 MiB answers 413. After a triggered run failed, a machine's events start nothing for 5 minutes: the latest per source is held in memory, and starts when that ends. With the language model down, the run starts and fails visibly. An unknown short name is logged and dropped. **What is in the queue when the backend stops is lost.**
 - **Alerta:** it has no outbound webhook, so `alerta/plugin/` sends its alerts, with `XANA_EVENTS_URL` and `EVENT_WEBHOOK_SECRET` set in Alerta's environment. It is loaded by adding the folder to `PYTHONPATH` and `xana_events` to `PLUGINS`, as the local environment does. **The platform's Alerta doesn't load it,** as its chart installs plugins from one fixed repository by name, so it needs an image or chart change there.
-- **While the API is open:** anyone who can reach `/api` can answer a triggered run's question, which starts a new round with the service identity, and read its steps. See [Sign-in](#sign-in).
+- **Answering a triggered run:** an operator's clarification starts a round with that operator's token, not the service identity's. See [Sign-in](#sign-in).
 
 ## Dataspace
 
@@ -90,7 +90,7 @@ Data and models are kept in Docker volumes between runs. `docker compose -f back
 
 **With OpenVINO Model Server or another OpenAI-compatible server:** set `LLM_PROVIDER=openai`, `OPENAI_BASE_URL` (for OpenVINO Model Server, its `/v3` address), `LLM_MODEL`, and optionally `LLM_PROVIDER_NAME=OpenVINO`. An API key is needed only if the server asks for one.
 
-**With sign-in:** `KEYCLOAK_URL=http://keycloak:8080 docker compose -f backend/compose.yaml --profile auth up --build`. Sign in as `operator` with password `operator`. The realm in `keycloak/` is for development only.
+**With sign-in:** `KEYCLOAK_URL=http://keycloak:8080 docker compose -f backend/compose.yaml --profile auth up --build`. Sign in as `operator` with password `operator` (`Factory-Admin`), or as `reader` with password `reader` (`Factory-Reader` only), also at once in two browsers. The realm in `keycloak/` is for development only; its `xana-events` service account reads the broker, so with `KEYCLOAK_SERVICE_CLIENT_ID=xana-events` and `KEYCLOAK_SERVICE_CLIENT_SECRET=local-development-only-secret` live updates and machine events run with nobody signed in.
 
 **With the explorer's history and time-shift:** add `--profile history`, which starts PostgREST (v12, as on the platform) on the sample history. An existing database gains the platform's columns when the sample data loads. To refuse requests without a token, as the platform does, set `XANA_PGREST_ANON_ROLE=` and use the `auth` profile too, with `KEYCLOAK_URL=http://keycloak:8080`.
 
@@ -122,16 +122,16 @@ The memory, time-series store, context broker and language model checks should b
 
 ## API
 
-Fields are snake_case. A refused request answers `{"error": {"kind", "message"}}`: `not_found` (404), `conflict` (409, the run's status does not allow the operation), `invalid` (422), `unauthorized` (401) or `unavailable` (503 when the memory database cannot be reached, 502 for a service behind the backend such as the context broker or PostgREST).
+Fields are snake_case. A refused request answers `{"error": {"kind", "message"}}`: `not_found` (404), `conflict` (409, the run's status does not allow the operation), `invalid` (422), `unauthorized` (401: no valid session, wrong credentials, or a role the platform's service refused; 403 for a role this backend checks), `forbidden` (403: a change without `X-XANA-Request: 1`) or `unavailable` (503 when the memory database cannot be reached, 502 for a service behind the backend such as the context broker or PostgREST).
 
 | Endpoint | Method | Purpose |
 |---|---|---|
 | `/api/diagnostics` | GET `?fresh=true` | The health of every connection: `{overall, checked_at, checks: [{id, label, status, latency_ms, detail, probe, hint}], models}` |
 | `/api/config` | GET | Service addresses, read-only, with passwords masked: `[{key, label, value, deployment_value, changed, editable}]`. They are set at deployment, and no route takes an address from a browser |
 | `/api/auth/config` | GET | `{enabled, provider}`: whether sign-in is on |
-| `/api/auth/connect` | POST `{username, password}` | Sign in; answers the session. `unauthorized` (401) for wrong credentials, `unavailable` if the provider can't be reached, `conflict` if sign-in is off |
-| `/api/auth/status` | GET | `{valid, user, factory_id, company_id, token_expires_in_s}` |
-| `/api/auth/logout` | POST | Sign out; 204 |
+| `/api/auth/connect` | POST `{username, password}` | Sign in; answers the session and sets the cookie `xana_session`, ending this browser's earlier session. `unauthorized` (401) for wrong credentials, `unavailable` if the provider can't be reached, `conflict` if sign-in is off |
+| `/api/auth/status` | GET | The caller's own session: `{valid, user, factory_id, company_id, token_expires_in_s, may_read_data, read_role, may_write_data, write_role}`; not valid without a session cookie |
+| `/api/auth/logout` | POST | Ends the caller's session only, at Keycloak too, and clears the cookie; 204 |
 | `/api/agent/run` | POST `{machine_id, issue}` | Start a run; answers 202 `{run_id}` before the first step. `machine_id` may be a short name such as `laser-cutter-01` |
 | `/api/agent/runs` | GET | Runs that are not archived, newest first. Each has `source`: `operator`, `ngsi` or `alert` |
 | `/api/agent/status/{run_id}` | GET | The run with `data`, `steps`, `escalation`, `outbox` and `reopenable` |
@@ -158,7 +158,7 @@ Fields are snake_case. A refused request answers `{"error": {"kind", "message"}}
 | `/api/ngsi/attr-status` | GET `?entity_id` | The latest recorded state per attribute: `{name: {deleted, observedAt}}` |
 | `/api/ngsi/timeshift/types` | GET `?at` | Types at a past moment |
 | `/api/ngsi/timeshift/entities` | GET `?at&type&id&id_pattern&q&limit` | Entities as they were at a past moment |
-| `/api/ngsi/ws` | WebSocket `?type&ids=a,b` | Changes as they happen: `{type: "update", entity_id, entity_type, attributes}`, with the whole entity's attributes as the broker notifies them, and `keepalive` every 20 s while quiet. A client that falls behind is closed with code 1013, and one that stops reading is reset after 10 s. A page from another origin is refused, unless `WS_ALLOWED_ORIGINS` lists it |
+| `/api/ngsi/ws` | WebSocket `?type&ids=a,b` | Changes as they happen: `{type: "update", entity_id, entity_type, attributes}`, with the whole entity's attributes as the broker notifies them, and `keepalive` every 20 s while quiet. A client that falls behind is closed with code 1013, and one that stops reading is reset after 10 s. A page from another origin is refused (4403), unless `WS_ALLOWED_ORIGINS` lists it. With sign-in on: no session, 4401; no read role, an `error` message naming the roles and 4403; the session ending, 4401 |
 | `/api/shacl/hints` | GET `?entity_type&attribute` | `{hint_type, values, minimum, maximum, minimum_exclusive, maximum_exclusive, datatype, detail}`. Always answers: `none` with a reason when Fuseki can't |
 | `/api/alerta/alerts` | GET `?status=a,b&severity&environment&service&text&sort&page&page_size` | `{alerts, total, bySeverity, page, pageSize}`. Default: open and acknowledged, most severe and newest first |
 | `/api/alerta/alerts/count` | GET `?status=a,b` | `{total, bySeverity}` |
@@ -169,7 +169,7 @@ Fields are snake_case. A refused request answers `{"error": {"kind", "message"}}
 | `/api/ngsi/subscription-health` | GET | `{status, state, detail, expires_at, delivery}` of live updates |
 | `/events/ngsi` | POST | A notification of the context broker. Needs the webhook secret. 202 `{accepted, ignored}`; `unauthorized`, `invalid`, or 503 with the queue full |
 | `/events/alert` | POST | An Alerta alert or `{machine_id, issue}`. As above |
-| `/ws/run/{run_id}` | WebSocket | `snapshot` first, then `step` and `status` events; `keepalive` every 20 s while quiet; `error` and close code 4404 for an unknown or archived run |
+| `/ws/run/{run_id}` | WebSocket | `snapshot` first, then `step` and `status` events; `keepalive` every 20 s while quiet; `error` and close code 4404 for an unknown or archived run; with sign-in on, refused without a session (4401) |
 
 - **Attachments:** `files` items are `{name, type, size, data_url}`: images, PDF or plain text, at most 5 files of 10 MB each. Only the name, type and size are kept.
 - **Persistence:** every change is stored before the stream reports it. After a restart, open runs are listed again; a round that was in progress runs again from its start.
@@ -194,33 +194,47 @@ python3.12 -m venv .venv
 
 ## Sign-in
 
-Sign-in is on when `KEYCLOAK_URL` is set. The backend signs in on the operator's behalf, and keeps the token fresh in memory: it refreshes 60 seconds before expiry, retries every 12 seconds, and ends the session after 5 failed refreshes. Requests to the context broker carry the token when one exists.
+Sign-in is on when `KEYCLOAK_URL` is set. Each operator has a session of their own: the backend signs in on their behalf and keeps their tokens fresh in memory, refreshing 60 seconds before expiry, retrying every 12 seconds, and ending that session alone after 5 failed refreshes. The browser holds only the cookie `xana_session` (HttpOnly, SameSite=Strict, Path=/, Secure when the UI's proxy forwards `X-Forwarded-Proto: https`), a random identifier; no token, name or role. At most 200 sessions exist; one more ends the least recently used. Signing in again in the same browser ends its earlier session; signing out (`POST /api/auth/logout`, 204) ends only the caller's, at the backend and at Keycloak, and clears the cookie. `GET /api/auth/status` gives the caller's own user and rights.
 
-To check sign-in in a browser, run `XANA_E2E_SIGNIN=1 XANA_E2E_BACKEND=1 npx playwright test signin` in `frontend/`, with the local environment started with the `auth` profile.
+- **The request header:** every request other than GET, HEAD and OPTIONS, the sign-in and sign-out included, needs `X-XANA-Request: 1`, which the UI sends; without it the answer is 403 `forbidden` and nothing changes. A page of another origin can't send it without a CORS preflight, which the backend doesn't grant; SameSite=Strict alone wouldn't cover a page on a sibling subdomain.
+- **Restarts:** sessions and tokens live in this process's memory only. After a restart every cookie is refused with 401, and the UI shows the sign-in screen, returning to the screen after signing in. One backend process only: more replicas would need a shared store.
+- **From a script:** sign in, keep the cookie, and send the header with every change:
+
+  ```bash
+  curl -c jar -H 'X-XANA-Request: 1' -H 'Content-Type: application/json' \
+    -d '{"username":"operator","password":"…"}' http://localhost:8000/api/auth/connect
+  curl -b jar http://localhost:8000/api/agent/runs
+  curl -b jar -H 'X-XANA-Request: 1' -X POST http://localhost:8000/api/auth/logout
+  ```
+
+- **The service client** (`KEYCLOAK_SERVICE_CLIENT_ID`, `KEYCLOAK_SERVICE_CLIENT_SECRET`) is the only identity of the machine watch, triggered runs and live updates. See [Machine events](#machine-events) and [Data Explorer](#data-explorer).
+
+To check sign-in in a browser, run `XANA_E2E_SIGNIN=1 XANA_E2E_BACKEND=1 npx playwright test signin sessions` in `frontend/`, with the local environment started with the `auth` profile: `sessions` signs in as `operator` and `reader` at once. Its restart needs `XANA_E2E_BACKEND_RESTART`, a command that restarts the backend and returns once it answers, and its live updates with nobody signed in the `live` profile, `KEYCLOAK_SERVICE_CLIENT_ID=xana-events` and `XANA_E2E_BROKER_URL`, the context broker's own address (for example `http://localhost:9090`).
 
 **The requesting operator, a contract for routes:** with sign-in on, every route under `/api` and both WebSockets (`/api/ngsi/ws`, `/ws/run/{id}`) go through one dependency, `require_operator` in `app/api/operator.py`, which `create_app` puts on each router. It resolves the `xana_session` cookie to that operator's session, refuses a request without a valid one with 401 `unauthorized` (a WebSocket is closed with 4401 before it is accepted), refuses a request other than GET, HEAD or OPTIONS without `X-XANA-Request: 1` with 403 `forbidden`, and makes the operator the current one for the rest of the request. Only `GET /api/auth/config`, `GET /api/auth/status` and `POST /api/auth/connect` are open (the sign-in needs the header too); `/events/*`, `/internal/kms/*` and `/healthz` keep their own checks. A route that needs to know who asks declares a parameter `operator: Operator` (from `app.api.operator`): an `OperatorSession` with `subject`, `username`, `realm_roles()`, `client_roles()` (on `KEYCLOAK_CLIENT_ID`) and `token()`, or `None` with sign-in off. Nothing else is needed for the platform's token: the token callables of the broker, history, ontology, health, KMS and agent read the current operator's (`app.auth.current_operator()`), so every call a request makes carries its operator's token, and code outside a request (startup, the machine watch, live updates, triggered runs) has none. A round of a run carries the token of the operator whose request started it while their session lasts (`app.auth.acting_as`). Never take an operator's identity from anything the caller sends other than the cookie.
 
-**Current limits, decided in `gh-21-keycloak-sign-in`:**
+**Current limits:**
 
-- One session per backend process: whoever signs in supplies the token for all platform calls, and signing out ends it for everyone.
-- **The backend doesn't know who is calling, and its own API is not protected.** While anyone is signed in, anyone who can reach it can pass the sign-in screen, start runs that read platform data with the operator's token, read the operator's name and e-mail, and sign the operator out or replace the session. Limit network access to it, and use TLS, or the password crosses the network in plain HTTP.
-- After a restart, or with nobody signed in, broker requests carry no token. A broker that requires one refuses them, and runs show the source as unavailable.
+- The password grant: the password crosses the network to the backend, so serve the UI over TLS. Tokens are only read, not checked for a signature, as the backend fetched them itself (`gh-21-keycloak-sign-in`, "Other decisions").
+- A round of a run whose operator's session has ended (sign-out, failed refreshes or a restart) carries no token. A broker that requires one refuses it, and the run shows the source as unavailable; another operator can continue the run.
+- All operators see all runs, incidents and conversations; there is no ownership per operator.
 
 ## Data Explorer
 
-Routes under `/api/ngsi` reach only `NGSI_URL` and `PGREST_URL`, with the session's token. No route takes an address. They are for operators: the diagnostic workflow has no path to them, and only reads.
+Routes under `/api/ngsi` reach only `NGSI_URL` and `PGREST_URL`, with the requesting operator's token. No route takes an address. They are for operators: the diagnostic workflow has no path to them, and only reads.
 
 - **Names on platform data:** attributes are full IRIs, and answers keep them. A short name in `q` silently matches nothing unless `NGSI_CONTEXT_URL` names a context that maps it. The same goes for the agent's lookups through `partOf` and `measures`. What the broker can't evaluate in `q` (`~=`, `!~=`, `!attr`, ranges and IRIs with a dot) is evaluated by the backend over up to 5000 entities, and the header `X-Results-Limited: scanned=5000, total=5300` says when there were more. Patterns run on RE2, so look-around and back-references are refused.
 - **Contexts:** an imported entity may name only an allowed context, because the broker fetches a context from inside the platform: the ETSI core context, the built-in ones (the IFF contexts on `https://industryfusion.github.io/contexts/` and well-known vocabularies such as schema.org, Smart Data Models, FIWARE's and W3C's, each served by its own host), `NGSI_CONTEXT_URL`, what `NGSI_ALLOWED_CONTEXTS` lists, and those added in the System area (`/api/ngsi/contexts`), kept in the memory database. Only an operator with `Factory-Admin` on the platform's client (`KEYCLOAK_CLIENT_ID`) can add or remove one, or check its risks; others see the list. An entry ending in `/` allows what is below it. A context inside an attribute, or one an object context names, is never allowed.
 - **Concurrent edits:** one read-then-write at a time per entity, so two adds of one attribute give one `conflict`. Another writer can still change an attribute in between.
 - **History:** PostgREST needs `TIMESCALE_TABLE` and `TIMESCALE_ENTITY_TABLE` in the platform's layout. On the platform, the operator's token must carry the `role` claim, which the `scorpio` client's `pgrest_role` scope adds.
 - **Import from a URL:** refuses every internal address, also after a redirect, and connects only to the address it checked. 10 MB and 10 s at most.
-- **Live updates:** one subscription of 24 hours in the context broker, with an MQTT endpoint on `MQTT_BROKER_NOTIFY_URL`, starting after sign-in. It is renewed when the token rotates and an hour before it expires, and deleted on sign-out and shutdown. If the process dies, it runs out by itself, and the next start removes it.
-  - **On the platform,** each operator needs `Factory-Admin` or `Factory-Reader` on client `scorpio`, or EMQX refuses the token and the state says so.
+- **Live updates:** one subscription of 24 hours in the context broker, with an MQTT endpoint on `MQTT_BROKER_NOTIFY_URL`, on the service identity: with sign-in on it starts as soon as the service client has a token (`waiting_for_identity` until then), with nobody signed in; with sign-in off at startup, without a token. Without a service client under sign-in it is `not_configured` and says which variables to set. It is renewed when the service token rotates and an hour before it expires, and deleted only on shutdown (`stopped`), never on an operator's sign-out. If the process dies, it runs out by itself, and the next start removes it.
+  - **The stream** `/api/ngsi/ws` needs a session whose operator has `Factory-Admin` or `Factory-Reader`: without a session the handshake is refused (4401); without a read role it sends one `error` message naming the roles and closes with 4403; when the session ends, by sign-out or failed refreshes, that operator's stream closes with 4401 and the others go on.
+  - **On the platform,** the service client needs `Factory-Admin` or `Factory-Reader` on client `scorpio`, or EMQX refuses its token and the state says so.
   - **What `ok` means:** connected and subscribed. Scorpio reports nothing about failed MQTT deliveries, so `delivery` says whether a change has arrived yet, and a change made here that doesn't arrive in 15 s gives `delivery_failed`.
   - **The token is in the subscription's address,** as the broker has no other way to take MQTT credentials. It isn't logged or returned here, but anyone who may read subscriptions from the broker can read it until it expires.
 - **Roles:** reading needs `Factory-Admin` or `Factory-Reader`, changing (edits, deletions, delete by type, import) `Factory-Admin`, on the platform's client (`KEYCLOAK_CLIENT_ID`) or as realm roles, as the broker checks. The session status says which the operator has, and the backend refuses a change without `Factory-Admin` with 403 before the broker. Without sign-in the broker decides. A role granted or taken in Keycloak takes effect with the next token, after a refresh or a new sign-in.
-- **While the session is shared:** anyone who can reach the backend can edit, delete and import, using the signed-in operator's token. See [Sign-in](#sign-in).
+- **Whose rights:** every check uses the requesting operator's roles: a reader's change is refused while an administrator works in another browser. See [Sign-in](#sign-in).
 
 ## Alerts
 
