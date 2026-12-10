@@ -77,7 +77,7 @@ Built with React 18 + Vite in JavaScript. Structured views, no chat interface. E
 
 | Area | Responsibility |
 |---|---|
-| Sign-in and shell | Sign-in when authentication is enabled, per browser: sign-out ends only this browser's session, and any request refused for want of a session shows the sign-in screen and returns to the requested screen; header with main navigation, user and factory details, dataspace indicator with reconnect hint; cross-navigation from any entity reference (open in data explorer, start incident, show active incidents, show history) |
+| Sign-in and shell | Sign-in when authentication is enabled, per browser: sign-out ends only this browser's session, and any request refused for want of a session shows the sign-in screen and returns to the requested screen; a user who must still set their own password is sent, with a link, to the identity provider's account page; header with main navigation (Users only for a tenant superuser), user and factory details, dataspace indicator with reconnect hint; cross-navigation from any entity reference (open in data explorer, start incident, show active incidents, show history) |
 | Dashboard | Tiles for active incidents, open alerts, data overview, dataspace and system health, each loading and failing independently |
 | Active incidents | Open runs; new-incident form (`machine_id` + issue); run view with live steps, hypotheses, decision, one panel per waiting state, and the machine-builder conversation |
 | Incident history | Past incidents with full agent trace; reopen |
@@ -85,9 +85,10 @@ Built with React 18 + Vite in JavaScript. Structured views, no chat interface. E
 | Alerts | Alert list, filters, actions, detail |
 | Dataspace | Gateway connection, peers and capabilities, capability requests, sharing tier |
 | Flink | Stream processing, read-only: Flink's cluster and jobs with an overall health (Core Services and the SHACL validation), backpressure per job and vertex, Kafka's health with the lag per topic and consumer on request; the KMS packages section when KMS deployment is on: upload (checked and built once), deploy to and undeploy from the validation, removal, and the record of every action |
+| Users | For a tenant superuser (realm role `Tenant-Admin`) only: the realm's users with search and paging, their role sets (Factory-Admin, Factory-Reader, KMS deployer, partial ones naming what is missing), *New user…* with a temporary password shown once and a link to the account page where the user sets their own, role changes, disable and enable, password reset and delete with the typed username; tenant superusers listed without controls; the record of the latest 50 actions |
 | System | Dependency health, including machine events, apart from the requesting operator's access (read, change, live updates); a dependency that isn't set up is *not configured* and not part of the overall health; service settings; the latest bulk deletions; knowledge-base documents only when the knowledge base is turned on |
 
-**Data layer.** Screens obtain data only through the UI data interface (`src/data`), one module per area: session, runs, incidents, entities, alerts, dataspace, system health, stream processing (`streaming`), KMS packages (`kms`), and the optional knowledge base. A data source implements the interface and is selected with `VITE_DATA_SOURCE`:
+**Data layer.** Screens obtain data only through the UI data interface (`src/data`), one module per area: session, runs, incidents, entities, alerts, dataspace, system health, stream processing (`streaming`), KMS packages (`kms`), user management (`users`), and the optional knowledge base. A data source implements the interface and is selected with `VITE_DATA_SOURCE`:
 - `mock` (default): runs in the browser with deterministic seeded data, a simulated run engine, and development controls for per-area latency and failure. No backend is needed.
 - `backend`: the operations the backend provides (session, runs and their stream, incident history, the Data Explorer's entities, alerts, system health) over REST and WebSocket, with key mapping (snake_case ↔ camelCase), error mapping and stream reconnection. Every other operation is delegated to the mock source (`{ ...mock[area], ...backend[area] }`), so the whole UI stays usable while later phases bring their backends. Attaching it changed no screen.
 
@@ -151,7 +152,8 @@ Fields are snake_case. A refused request answers `{"error": {"kind", "message"}}
 
 | Endpoint | Method | Description |
 |---|---|---|
-| `/api/auth/*` | — | Sign-in: `config` and `status` (the caller's own user, roles and rights; not valid without a session), `connect` (sign in; sets the session cookie), `logout` (ends the caller's session only; 204) |
+| `/api/auth/*` | — | Sign-in: `config` and `status` (the caller's own user, roles and rights, whether they may manage users; not valid without a session), `connect` (sign in; sets the session cookie; a pending password change is refused with `details: {reason: "password_change_pending", account_url}`), `logout` (ends the caller's session only; 204) |
+| `/api/users/*` | — | User management, for a tenant superuser (realm role `TENANT_ADMIN_ROLE`) only, checked before Keycloak is asked anything: list and search with paging (`GET /api/users`, `configured: false` with the reason when off), create with a temporary password and the account page's address (`POST`), role sets (`PUT {id}/roles`), `disable`, `enable`, `reset-password` (`POST {id}/…`), delete with the typed username (`DELETE {id}`), the latest 50 actions (`GET actions`). Only the role sets Factory-Admin, Factory-Reader and KMS deployer are assigned; tenant superusers and the caller are read-only; service accounts are not listed. Through Keycloak's admin API as the service account of `KEYCLOAK_USER_ADMIN_CLIENT_ID` |
 | `/api/agent/run` | POST | Start a run for `{machine_id, issue}`; returns `run_id` immediately (202). A short machine name is resolved through the broker |
 | `/api/agent/runs` | GET | List all runs that are not archived, newest first |
 | `/api/agent/status/{run_id}` | GET | Run with state data, steps, `escalation`, `outbox` and `reopenable` |
@@ -232,6 +234,8 @@ Step content uses the field names of the UI's data interface, in snake_case; the
 **Model calls.** Every call asks for a structured answer: through the schema as `format` on Ollama, accepting content or a tool call; in the prompt on OpenAI-compatible servers set through `OPENAI_BASE_URL`; and through `with_structured_output` on cloud providers. Calls have a timeout of `LLM_TIMEOUT_S` and up to three retries when the answer does not match the structure. A timeout or a fourth mismatch fails the round with the step and a readable reason. Prompts (`agent/xana_agent/prompts/`) pass every value as JSON in a named section; operator text is marked as data, never as instructions.
 
 **Sign-in.** With `KEYCLOAK_URL` set, the backend signs in to Keycloak for each operator with the password grant and keeps one session per operator in memory, with its own tokens, refreshed 60 seconds before expiry and ended after 5 failed refreshes in a row. The browser holds only the cookie `xana_session` (HttpOnly, SameSite=Strict, Path=/, Secure when the UI's proxy forwards HTTPS), a random 256-bit identifier; tokens never leave the backend. At most 200 sessions exist, the least recently used ending first; signing in again in the same browser ends its earlier session, and signing out ends only the caller's, at the backend and at Keycloak. Every route under `/api` and both WebSockets require a valid session (401 `unauthorized`, or close code 4401), except the auth configuration, the session status and the sign-in; every request other than GET, HEAD and OPTIONS, the sign-in included, needs the header `X-XANA-Request: 1` (403 `forbidden`), which a page of another origin can't send without a CORS preflight. One dependency, `require_operator`, resolves the cookie and makes the operator the current one for the request: every call the request makes to the platform carries that operator's token, and every role check uses their roles. A round of a run carries the token of the operator whose request started it while their session lasts, none after. A restart ends every session. This settles the `gh-21-keycloak-sign-in` open decisions 1 and 2 (change `operator-sessions`); sessions live in one process, so more than one backend replica would need a shared store.
+
+A **tenant superuser**, an operator with the realm role `TENANT_ADMIN_ROLE` (default `Tenant-Admin`; a client role of that name does not count), manages the realm's human users under `/api/users` (the tenant is the realm). The role gives no right on the factory's data; the platform's installer holds it, and XANA never assigns it. The backend calls Keycloak's admin API as the service account of its own confidential client `KEYCLOAK_USER_ADMIN_CLIENT_ID` (on the platform `xana-user-admin`, with only `realm-management` `view-users`, `query-users`, `manage-users`, `view-clients` and `view-realm`), whose token stays in memory and is never logged; it acts only for a tenant superuser's request and assigns only the three role sets. A new or reset user gets a temporary password with `UPDATE_PASSWORD`. Since the password grant can't run that action, Keycloak refuses the correct temporary password with "Account is not fully set up"; XANA refuses that sign-in with the reason `password_change_pending` and links to the realm's account page (`KEYCLOAK_ACCOUNT_URL`, by default `KEYCLOAK_URL/realms/<realm>/account`), where the user signs in with the temporary password and sets their own. XANA never handles that password. A wrong password and a disabled account get the same generic answer, so nothing tells whoever lacks the password about the account (change `tenant-user-management`).
 
 **Dataspace connection.** With `GATEWAY_URL`, the backend holds a `client_credentials` token of the dataspace realm, separate from the operator's, in memory. It is checked every 60 seconds and renewed with 120 seconds left, and renewal stops after 3 failures in a row, which the operator sees. The client secret is stored encrypted in `gateway_credentials`, with no plaintext fallback. The `gateway` and `connector` health checks read the gateway and, through it, the participant's adapter. The backend connects at startup whenever a client and secret are configured, with sign-in on or off, so the inbox is polled with nobody signed in, and while the dataspace can't be reached it tries again every 60 seconds, as it also does after renewal has stopped.
 
@@ -419,6 +423,14 @@ kms_actions (job TEXT PRIMARY KEY, target TEXT, action TEXT, dry_run BOOLEAN, pa
 kms_builds (digest TEXT PRIMARY KEY REFERENCES kms_packages ON DELETE CASCADE, build_key TEXT, content BYTEA,
             size BIGINT, stored_at TIMESTAMPTZ)
 
+-- 012_user_admin_actions.sql: every change of a user in XANA and every refusal; never a password or token
+user_admin_actions (id BIGSERIAL PRIMARY KEY, at TIMESTAMPTZ, operator_id TEXT, operator_username TEXT,
+                    target_id TEXT, target_username TEXT,
+                    action TEXT,           -- create | roles | disable | enable | reset_password | delete
+                    sets_before JSONB, sets_after JSONB,
+                    outcome TEXT,          -- succeeded | failed | refused
+                    message TEXT)
+
 -- 010_bulk_deletions.sql: every Delete by type, also failed ones
 bulk_deletions (
     id            BIGSERIAL PRIMARY KEY,
@@ -549,6 +561,11 @@ KEYCLOAK_REALM=...
 KEYCLOAK_CLIENT_ID=scorpio           # use the IFF NGSI-LD broker client — its token carries ifric_factory_id and ifric_company_id provisioned by the data platform
 KEYCLOAK_SERVICE_CLIENT_ID=xana      # the service identity of machine events and live updates under sign-in
 KEYCLOAK_SERVICE_CLIENT_SECRET=...   # the chart reads it from Secret keycloak-client-secret-xana
+KEYCLOAK_ACCOUNT_URL=                # optional: the realm's account page as browsers reach it; default KEYCLOAK_URL/realms/<realm>/account
+KEYCLOAK_USER_ADMIN_CLIENT_ID=xana-user-admin   # user management; empty turns it off
+KEYCLOAK_USER_ADMIN_CLIENT_SECRET=...           # the chart reads it from Secret keycloak-client-secret-xana-user-admin
+TENANT_ADMIN_ROLE=Tenant-Admin       # the realm role of a tenant superuser
+KEYCLOAK_FUSEKI_CLIENT_ID=fuseki     # the knowledge base's client; the role sets give its roles too
 CALLBACK_BASE_URL=https://...        # must be reachable from Scorpio
 ```
 
