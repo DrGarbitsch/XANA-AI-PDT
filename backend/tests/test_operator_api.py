@@ -144,6 +144,35 @@ def test_sign_out_ends_only_the_callers_session():
         assert client.post("/api/auth/logout", headers=HEADER).status_code == 401
 
 
+@pytest.mark.parametrize("stale", ["ended", "unknown"])
+def test_a_sign_out_with_a_stale_cookie_is_refused_and_clears_the_cookie(stale):
+    """The cookie of a session that ended, or one this backend never made, is refused as any request with it is (spec:
+    "A cookie after sign-out"), and the browser is told to drop it."""
+    realm = Realm()
+    app = make_app(realm)
+    with TestClient(app) as client:
+        bob = sign_in(client, "bob").cookies[COOKIE]
+        alice = sign_in(client, "alice").cookies[COOKIE]
+        if stale == "ended":
+            assert client.post("/api/auth/logout", headers=HEADER).status_code == 204
+        use(client, alice if stale == "ended" else "not-a-session")
+        ended_before = realm.ended()
+        answer = client.post("/api/auth/logout", headers=HEADER)
+        assert (answer.status_code, answer.json()["error"]) == (401, {"kind": "unauthorized", "message": NO_SESSION})
+        value, attributes = cookie_attributes(answer)
+        assert value in ("", '""') and attributes["max-age"] == "0" and attributes["path"] == "/"
+        assert attributes["httponly"] is True and attributes["samesite"].lower() == "strict"
+        assert realm.ended() == ended_before  # nothing more to end at the provider
+        assert app.state.session.resolve(bob) is not None
+
+
+def test_a_sign_out_with_a_stale_cookie_and_without_the_header_changes_nothing():
+    with TestClient(make_app()) as client:
+        use(client, "not-a-session")
+        answer = client.post("/api/auth/logout")
+        assert answer.status_code in (401, 403) and "set-cookie" not in answer.headers
+
+
 def test_sign_out_with_the_provider_down_still_ends_the_session():
     realm = Realm()
     app = make_app(realm)

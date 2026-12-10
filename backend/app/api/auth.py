@@ -23,14 +23,18 @@ from fastapi import APIRouter, Depends, Request, Response
 from pydantic import BaseModel
 from starlette.requests import HTTPConnection
 
+from app.api.errors import refused_response
 from app.api.operator import (
-    Operator,
+    NO_SESSION,
+    REQUEST_HEADER,
     check_request_header,
     clear_session_cookie,
     session_of,
     set_session_cookie,
+    sign_in_on,
 )
-from app.auth import SESSION_COOKIE
+from app.auth import SESSION_COOKIE, set_current_operator
+from app.errors import unauthorized
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -66,10 +70,22 @@ async def connect(body: Credentials, request: Request, response: Response) -> di
 
 
 @router.post("/logout", status_code=204)
-async def logout(request: Request, operator: Operator) -> Response:
-    """Ends this browser's session, at the backend and at the provider. Other operators stay signed in."""
+async def logout(request: Request) -> Response:
+    """Ends this browser's session, at the backend and at the provider. Other operators stay signed in. A cookie
+    whose session has already ended is refused with 401, as for any request, and cleared."""
+    sessions = request.app.state.session
+    operator = session_of(request) if sign_in_on(request) else None
+    if sign_in_on(request) and operator is None:
+        refused = unauthorized(NO_SESSION)
+        if request.headers.get(REQUEST_HEADER) != "1":
+            raise refused  # nothing changes without the UI's header
+        response = refused_response(refused)
+        clear_session_cookie(response, request)
+        return response
+    check_request_header(request)
+    set_current_operator(operator)
     response = Response(status_code=204)
     if operator is not None:
-        await request.app.state.session.logout(operator)
+        await sessions.logout(operator)
     clear_session_cookie(response, request)
     return response
