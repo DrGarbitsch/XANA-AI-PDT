@@ -292,3 +292,45 @@ def test_user_management_secret_is_never_printed_and_is_redacted(monkeypatch):
 def test_user_management_names_must_not_be_empty(name):
     with pytest.raises(ConfigError, match=name.upper()):
         load_settings(_env_file=None, **{name: ""})
+
+
+# The account page where a user sets their own password (tenant-user-management, design 10) ----------------------
+
+
+def test_the_account_page_is_derived_from_the_identity_provider():
+    s = load_settings(_env_file=None, keycloak_url="https://keycloak.example.org/auth/", keycloak_realm="iff")
+    assert s.keycloak_account_url is None
+    assert s.account_page == "https://keycloak.example.org/auth/realms/iff/account"
+
+
+def test_the_account_page_is_the_address_browsers_reach_when_set():
+    s = load_settings(
+        _env_file=None,
+        keycloak_url="http://keycloak:8080",
+        keycloak_account_url="http://localhost:8081/realms/iff/account",
+    )
+    assert s.account_page == "http://localhost:8081/realms/iff/account"
+
+
+def test_without_an_identity_provider_there_is_no_account_page():
+    s = load_settings(_env_file=None, keycloak_account_url="")
+    assert (s.keycloak_account_url, s.account_page) == (None, None)
+
+
+@pytest.mark.parametrize("value", ["javascript:alert(1)", "keycloak.example.org/realms/iff/account", "ftp://k/a"])
+def test_the_account_page_must_be_a_web_address(value):
+    with pytest.raises(ConfigError) as error:
+        load_settings(_env_file=None, keycloak_url="http://k/auth", keycloak_account_url=value)
+    assert "KEYCLOAK_ACCOUNT_URL: must be an http or https address" in str(error.value)
+
+
+def test_the_account_page_needs_an_identity_provider():
+    with pytest.raises(ConfigError) as error:
+        load_settings(_env_file=None, keycloak_account_url="https://k/realms/iff/account")
+    assert "KEYCLOAK_URL is required when KEYCLOAK_ACCOUNT_URL is set" in str(error.value)
+
+
+def test_the_account_page_is_read_from_the_environment(monkeypatch):
+    monkeypatch.setenv("KEYCLOAK_URL", "http://keycloak:8080")
+    monkeypatch.setenv("KEYCLOAK_ACCOUNT_URL", "https://login.example.org/realms/iff/account")
+    assert load_settings(_env_file=None).account_page == "https://login.example.org/realms/iff/account"

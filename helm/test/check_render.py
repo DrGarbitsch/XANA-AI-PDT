@@ -333,6 +333,8 @@ PAIRS = (
      "KEYCLOAK_URL is required when KEYCLOAK_SERVICE_CLIENT_ID is set"),
     (("backend.config.KEYCLOAK_USER_ADMIN_CLIENT_ID=x", "backend.config.KEYCLOAK_URL=http://k"),
      "KEYCLOAK_USER_ADMIN_CLIENT_ID and KEYCLOAK_USER_ADMIN_CLIENT_SECRET must be set together"),
+    (("backend.config.KEYCLOAK_ACCOUNT_URL=https://k/realms/iff/account",),
+     "KEYCLOAK_URL is required when KEYCLOAK_ACCOUNT_URL is set"),
     (("backend.secret.LANGFUSE_PUBLIC_KEY=x",), "LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY must be set together"),
     (("backend.config.ALERTA_URL=http://alerta:8080",),
      "must end in /api, for example http://alerta:8080/api; without it, Alerta answers with its web page"),
@@ -504,6 +506,16 @@ def check_user_management(chart: str) -> None:
     assert rendered["ConfigMap/x-backend"]["data"]["KEYCLOAK_USER_ADMIN_CLIENT_ID"] == "xana-user-admin"
 
 
+def check_account_page(chart: str) -> None:
+    """The account page where a new user sets their own password: passed when given, nothing when empty."""
+    page = "https://login.example.org/auth/realms/iff/account"
+    config = render(chart, SIGN_IN, f"backend.config.KEYCLOAK_ACCOUNT_URL={page}")["ConfigMap/x-backend"]["data"]
+    assert config["KEYCLOAK_ACCOUNT_URL"] == page, config
+    assert "KEYCLOAK_ACCOUNT_URL" not in render(chart, SIGN_IN)["ConfigMap/x-backend"]["data"]
+    error = render_error(chart, f"backend.config.KEYCLOAK_ACCOUNT_URL={page}")
+    assert "KEYCLOAK_URL is required when KEYCLOAK_ACCOUNT_URL is set" in error, error
+
+
 def check_auto_archive_setting(chart: str) -> None:
     config = render(chart, "backend.config.AUTO_ARCHIVE_AFTER_S=0")["ConfigMap/x-backend"]["data"]
     assert config["AUTO_ARCHIVE_AFTER_S"] == "0"
@@ -673,6 +685,7 @@ CHECKS = (
     check_machine_events_settings,
     check_platform_service_client,
     check_user_management,
+    check_account_page,
     check_auto_archive_setting,
     check_tracing_address,
     check_database_ca,

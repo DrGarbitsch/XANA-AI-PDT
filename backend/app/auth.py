@@ -96,14 +96,32 @@ def token_claims(token: str) -> dict[str, Any]:
     return claims if isinstance(claims, dict) else {}
 
 
-def _refuse_sign_in(response: httpx.Response) -> NoReturn:
-    """Tells wrong credentials from a provider refusing this client, which a new password can't fix."""
+# What Keycloak says, with 400 invalid_grant, to the correct password of an account with a pending required action,
+# such as the change of a temporary password; a wrong password gets 401 "Invalid user credentials" (design 10).
+NOT_SET_UP = "Account is not fully set up"
+NOT_SET_UP_MESSAGE = (
+    "Your account is not fully set up: set your own password on the identity provider's account page first, "
+    "then sign in here with it."
+)
+WRONG_CREDENTIALS = "The username or password is not correct."
+
+
+def _refuse_sign_in(response: httpx.Response, account_page: str | None) -> NoReturn:
+    """Tells wrong credentials from a provider refusing this client, which a new password can't fix, and from an
+    account that must first set its own password. Only that last case, which Keycloak names only for the correct
+    password, gets its own answer; any other, a disabled account included, is wrong credentials, so that the answer
+    tells nobody without the password anything about the account."""
     try:
-        code = response.json().get("error")
+        answer = response.json()
+        code, description = answer.get("error"), answer.get("error_description")
     except (ValueError, AttributeError):
-        code = None
+        code = description = None
+    if code == "invalid_grant" and response.status_code == 400 and description == NOT_SET_UP:
+        raise unauthorized(
+            NOT_SET_UP_MESSAGE, details={"reason": "password_change_pending", "account_url": account_page}
+        )
     if code == "invalid_grant" or (code is None and response.status_code == 401):
-        raise unauthorized("The username or password is not correct.")
+        raise unauthorized(WRONG_CREDENTIALS)
     known = code if isinstance(code, str) and code.replace("_", "").isalpha() else f"HTTP {response.status_code}"
     raise unavailable(f"The identity provider refused the sign-in: {known}.")
 
@@ -467,7 +485,7 @@ class KeycloakSession:
         except httpx.HTTPError:
             raise unavailable("The identity provider could not be reached.") from None
         if response.status_code in (400, 401):
-            _refuse_sign_in(response)
+            _refuse_sign_in(response, self._s.account_page)
         if response.status_code != 200:
             raise unavailable(f"The identity provider answered HTTP {response.status_code}.")
         try:

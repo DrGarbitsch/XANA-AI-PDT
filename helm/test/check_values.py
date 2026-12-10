@@ -40,7 +40,7 @@ SETTINGS = {
     "openaiBaseUrl": "OPENAI_BASE_URL", "langfuseHost": "LANGFUSE_HOST",
     "decisionConfidenceThreshold": "DECISION_CONFIDENCE_THRESHOLD", "maxConcurrentRounds": "MAX_CONCURRENT_ROUNDS",
     "autoArchiveAfterS": "AUTO_ARCHIVE_AFTER_S", "keycloakUrl": "KEYCLOAK_URL", "keycloakRealm": "KEYCLOAK_REALM",
-    "keycloakClientId": "KEYCLOAK_CLIENT_ID", "factoryId": "FACTORY_ID",
+    "keycloakClientId": "KEYCLOAK_CLIENT_ID", "keycloakAccountUrl": "KEYCLOAK_ACCOUNT_URL", "factoryId": "FACTORY_ID",
     "keycloakServiceClientId": "KEYCLOAK_SERVICE_CLIENT_ID", "callbackBaseUrl": "CALLBACK_BASE_URL",
     "keycloakUserAdminClientId": "KEYCLOAK_USER_ADMIN_CLIENT_ID", "tenantAdminRole": "TENANT_ADMIN_ROLE",
     "keycloakFusekiClientId": "KEYCLOAK_FUSEKI_CLIENT_ID",
@@ -83,7 +83,8 @@ PLATFORM = {
 # The sections of default.yaml, as the design lists them.
 SECTION_HEADERS = ("# 1. FILLED IN FOR YOU", "# 2. FILL IN FOR YOUR CLUSTER", "# 3. SECRETS")
 SECTION_2 = {
-    "ingressHost", "ingressClassName", "ingressTlsSecret", "keycloakUrl", "factoryId", "keycloakServiceClientId",
+    "ingressHost", "ingressClassName", "ingressTlsSecret", "keycloakUrl", "keycloakAccountUrl", "factoryId",
+    "keycloakServiceClientId",
     "keycloakUserAdminClientId",
     "llmProvider", "llmModel", "llmProviderName", "ollamaUrl", "openaiBaseUrl", "gatewayUrl", "gatewayKeycloakUrl",
     "gatewayClientId", "ifricUrl", "fusekiGraphBase", "langfuseHost",

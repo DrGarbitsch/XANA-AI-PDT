@@ -76,6 +76,9 @@ class Settings(BaseSettings):
     keycloak_user_admin_client_secret: SecretStr | None = None
     tenant_admin_role: str = Field("Tenant-Admin", min_length=1)
     keycloak_fuseki_client_id: str = Field("fuseki", min_length=1)
+    # The identity provider's account page as browsers reach it, where a new user sets their own password; by default
+    # derived from keycloak_url, which may be an address only the backend reaches (see `account_page`).
+    keycloak_account_url: str | None = None
 
     callback_base_url: str | None = None
     event_webhook_secret: SecretStr | None = None
@@ -183,6 +186,18 @@ class Settings(BaseSettings):
     def _http_address(cls, value: str | None) -> str | None:
         return value and with_scheme(value, "http")
 
+    @field_validator("keycloak_account_url")
+    @classmethod
+    def _web_address(cls, value: str | None) -> str | None:
+        """A link shown to operators: only http and https, so that no other scheme reaches a page."""
+        if not value:
+            return None
+        if not re.match(r"https?://[^\s/]", value, re.IGNORECASE):
+            raise ValueError(
+                "must be an http or https address, for example https://keycloak.example.org/realms/iff/account"
+            )
+        return value
+
     @field_validator("mqtt_broker_url", "mqtt_broker_notify_url")
     @classmethod
     def _mqtt_address(cls, value: str | None) -> str | None:
@@ -239,7 +254,19 @@ class Settings(BaseSettings):
             raise ValueError("KEYCLOAK_USER_ADMIN_CLIENT_ID and KEYCLOAK_USER_ADMIN_CLIENT_SECRET must be set together")
         if self.keycloak_user_admin_client_id and not self.keycloak_url:
             raise ValueError("KEYCLOAK_URL is required when KEYCLOAK_USER_ADMIN_CLIENT_ID is set")
+        if self.keycloak_account_url and not self.keycloak_url:
+            raise ValueError("KEYCLOAK_URL is required when KEYCLOAK_ACCOUNT_URL is set")
         return self
+
+    @property
+    def account_page(self) -> str | None:
+        """Where a user sets their own password: KEYCLOAK_ACCOUNT_URL, else the realm's account page under
+        KEYCLOAK_URL. None without sign-in."""
+        if self.keycloak_account_url:
+            return self.keycloak_account_url
+        if not self.keycloak_url:
+            return None
+        return f"{self.keycloak_url.rstrip('/')}/realms/{self.keycloak_realm}/account"
 
     @model_validator(mode="after")
     def _tracing_keys_come_together(self) -> Settings:

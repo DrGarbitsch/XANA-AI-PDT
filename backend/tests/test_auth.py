@@ -81,7 +81,7 @@ class Provider:
 
 
 def session(provider, retry_s=0.01, **settings):
-    s = make_settings(keycloak_url=URL, **settings)
+    s = make_settings(**{"keycloak_url": URL, **settings})
     return KeycloakSession(s, transport=httpx.MockTransport(provider), retry_s=retry_s)
 
 
@@ -618,6 +618,27 @@ async def test_a_failed_sign_in_does_not_end_the_session_at_the_provider():
         (400, {"error": "unauthorized_client"}, "unavailable", "unauthorized_client"),
         (401, {"error": "invalid_client"}, "unavailable", "invalid_client"),
         (400, None, "unavailable", "HTTP 400"),
+        # Disabled: Keycloak says so whatever the password, so telling it apart would tell who exists.
+        (400, {"error": "invalid_grant", "error_description": "Account disabled"}, "unauthorized", "not correct"),
+        (
+            401,
+            {"error": "invalid_grant", "error_description": "Invalid user credentials"},
+            "unauthorized",
+            "not correct",
+        ),
+        # Only a 400 invalid_grant with exactly this description is a pending password change.
+        (
+            401,
+            {"error": "invalid_grant", "error_description": "Account is not fully set up"},
+            "unauthorized",
+            "not correct",
+        ),
+        (
+            400,
+            {"error": "invalid_request", "error_description": "Account is not fully set up"},
+            "unavailable",
+            "invalid_request",
+        ),
     ],
 )
 async def test_refusals_tell_credentials_from_the_client(status, body, kind, message):
@@ -759,3 +780,91 @@ async def test_without_a_signed_in_operator_nobody_may_manage_users():
     await s.logout(op)
     assert op.may_manage_users() is False and op.status()["may_manage_users"] is False
     await s.close()
+
+
+# The first password, set on the account page (tenant-user-management, design 10) ---------------------------------
+
+NOT_SET_UP = {"error": "invalid_grant", "error_description": "Account is not fully set up"}
+PENDING_MESSAGE = (
+    "Your account is not fully set up: set your own password on the identity provider's account page first, "
+    "then sign in here with it."
+)
+
+
+class PendingChange(Provider):
+    """Keycloak with a pending UPDATE_PASSWORD: the correct temporary password gets 400 "Account is not fully set
+    up", a wrong one 401 "Invalid user credentials", and after the change on the account page the new one a token."""
+
+    def __init__(self, **kwargs):
+        super().__init__(**kwargs)
+        self.changed = False
+
+    def __call__(self, request):
+        form = dict(pair.split("=", 1) for pair in request.content.decode().split("&"))
+        if form.get("grant_type") == "password" and not self.changed:
+            self.calls.append((request.url.path, form))
+            if form["password"] == PASSWORD:
+                return httpx.Response(400, json=NOT_SET_UP)
+            return httpx.Response(401, json={"error": "invalid_grant", "error_description": "Invalid user credentials"})
+        return super().__call__(request)
+
+
+async def test_the_temporary_password_is_refused_with_the_account_page():
+    s = session(PendingChange(), keycloak_realm="iff")
+    with pytest.raises(Refused) as refused:
+        await s.connect("anna", PASSWORD)
+    assert (refused.value.kind, refused.value.http_status) == ("unauthorized", 401)
+    assert refused.value.message == PENDING_MESSAGE
+    assert refused.value.details == {
+        "reason": "password_change_pending",
+        "account_url": "http://keycloak.test/auth/realms/iff/account",
+    }
+    assert s.count == 0
+
+
+async def test_a_wrong_password_while_the_change_is_pending_is_only_wrong():
+    s = session(PendingChange())
+    with pytest.raises(Refused) as refused:
+        await s.connect("anna", "wrong")
+    assert refused.value.message == "The username or password is not correct."
+    assert refused.value.details is None
+
+
+async def test_the_own_password_signs_in_after_the_change():
+    provider = PendingChange()
+    s = session(provider)
+    with pytest.raises(Refused):
+        await s.connect("anna", PASSWORD)
+    provider.changed = True  # set on the account page
+    assert (await s.connect("anna", PASSWORD)).status()["valid"] is True
+    await s.close()
+
+
+async def test_the_refusal_gives_the_address_browsers_reach():
+    s = session(
+        PendingChange(),
+        keycloak_url="http://keycloak:8080",
+        keycloak_account_url="http://localhost:8081/realms/iff/account",
+    )
+    with pytest.raises(Refused) as refused:
+        await s.connect("anna", PASSWORD)
+    assert refused.value.details["account_url"] == "http://localhost:8081/realms/iff/account"
+
+
+def test_the_api_refuses_the_temporary_password_without_a_session_and_names_the_page(caplog):
+    s = make_settings(keycloak_url=URL, llm_provider="scripted", log_level="DEBUG")
+    app = create_app(s, session=KeycloakSession(s, transport=httpx.MockTransport(PendingChange())))
+    with caplog.at_level(logging.DEBUG), TestClient(app) as client:
+        refused = client.post("/api/auth/connect", json={"username": "anna", "password": PASSWORD}, headers=HEADER)
+        wrong = client.post("/api/auth/connect", json={"username": "anna", "password": "wrong"}, headers=HEADER)
+        assert client.get("/api/auth/status").json()["valid"] is False
+    assert refused.status_code == 401
+    assert refused.json()["error"] == {
+        "kind": "unauthorized",
+        "message": PENDING_MESSAGE,
+        "details": {"reason": "password_change_pending", "account_url": f"{URL}/realms/iff/account"},
+    }
+    assert "set-cookie" not in refused.headers
+    assert wrong.status_code == 401
+    assert wrong.json()["error"] == {"kind": "unauthorized", "message": "The username or password is not correct."}
+    assert PASSWORD not in refused.text + wrong.text + caplog.text

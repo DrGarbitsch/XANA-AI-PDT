@@ -34,6 +34,7 @@ from tests.users_support import (
     ADMIN_SECRET,
     HEADER,
     KEYCLOAK_BODY,
+    URL,
     AdminRealm,
     sign_in,
     users_app,
@@ -637,3 +638,27 @@ def test_an_unexpected_error_is_recorded_as_failed(realm, log, monkeypatch):
         assert client.post(f"/api/users/{anna}/disable", headers=HEADER).status_code == 500
     entry = records(log)[-1]
     assert (entry["action"], entry["outcome"], entry["message"]) == ("disable", "failed", "RuntimeError")
+
+
+# Where the user sets their own password (tenant-user-management, design 10) -------------------------------------
+
+
+def test_creating_a_user_gives_the_account_page(tenant):
+    answer = tenant.post("/api/users", json={**ANNA, "roleSets": ["factory-reader"]}, headers=HEADER)
+    assert answer.status_code == 201
+    assert answer.json()["accountUrl"] == f"{URL}/realms/iff/account"
+
+
+def test_resetting_a_password_gives_the_account_page(tenant, realm):
+    anna = realm.add_user("anna")
+    answer = tenant.post(f"/api/users/{anna}/reset-password", headers=HEADER)
+    assert answer.status_code == 200
+    assert answer.json()["accountUrl"] == f"{URL}/realms/iff/account"
+
+
+def test_the_account_page_is_the_one_browsers_reach(realm):
+    app = users_app(realm, keycloak_account_url="https://login.example.org/realms/iff/account")
+    with TestClient(app) as client:
+        sign_in(client, "tenant")
+        answer = client.post("/api/users", json={**ANNA, "roleSets": []}, headers=HEADER)
+    assert answer.json()["accountUrl"] == "https://login.example.org/realms/iff/account"

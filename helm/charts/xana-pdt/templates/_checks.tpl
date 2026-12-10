@@ -66,6 +66,10 @@ from counts as present, so nothing stops a render that apply would pass.
 {{- if and $value.KEYCLOAK_USER_ADMIN_CLIENT_ID (not $value.KEYCLOAK_URL) -}}
 {{- fail "KEYCLOAK_URL is required when KEYCLOAK_USER_ADMIN_CLIENT_ID is set" -}}
 {{- end -}}
+{{- /* The account page, where a new user sets their own password. */ -}}
+{{- if and $value.KEYCLOAK_ACCOUNT_URL (not $value.KEYCLOAK_URL) -}}
+{{- fail "KEYCLOAK_URL is required when KEYCLOAK_ACCOUNT_URL is set" -}}
+{{- end -}}
 {{- /* Tracing: a key only a lookup would give, without a cluster, isn't known to be missing. */ -}}
 {{- if or (and $s.LANGFUSE_PUBLIC_KEY (not $has.LANGFUSE_SECRET_KEY)) (and $s.LANGFUSE_SECRET_KEY (not $has.LANGFUSE_PUBLIC_KEY)) -}}
 {{- fail "LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY must be set together" -}}

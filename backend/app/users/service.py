@@ -234,7 +234,11 @@ class UserManagement:
         user = {**values, "id": user_id, "username": act.target_username, "enabled": True}
         user["requiredActions"] = [UPDATE_PASSWORD]
         held = {r for s in chosen for r in s.roles}
-        return {"user": self._view(user, held, False), "temporaryPassword": password}
+        return {
+            "user": self._view(user, held, False),
+            "temporaryPassword": password,
+            "accountUrl": self._s.account_page,
+        }
 
     async def set_roles(self, act: Act, user_id: str, body: Any, caller_id: str | None) -> dict[str, Any]:
         chosen = parse_role_sets(body.get("roleSets") if isinstance(body, dict) else None, self.sets)
@@ -285,7 +289,11 @@ class UserManagement:
             act.changed = True
             await kc.reset_password(user_id, password)
             await kc.logout(user_id)
-        return {"user": self._view(user, target.held, False), "temporaryPassword": password}
+        return {
+            "user": self._view(user, target.held, False),
+            "temporaryPassword": password,
+            "accountUrl": self._s.account_page,
+        }
 
     async def delete(self, act: Act, user_id: str, body: Any, caller_id: str | None) -> None:
         async with self.admin.connect() as kc:

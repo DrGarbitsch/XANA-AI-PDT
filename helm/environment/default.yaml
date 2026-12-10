@@ -122,6 +122,12 @@ ingressTlsSecret: ""
 #   If empty: sign-in is off, and anyone who reaches the UI can use it.
 keycloakUrl: ""
 
+# The realm's account page as browsers reach it, where a new user sets their own password before the first sign-in
+# to XANA; XANA links to it. Needs keycloakUrl.
+#   Example:  https://login.example.org/auth/realms/iff/account
+#   If empty: keycloakUrl/realms/keycloakRealm/account, which browsers reach as keycloakUrl says.
+keycloakAccountUrl: ""
+
 # The factory this XANA serves, in the IFRIC registry.
 #   Example:  urn:ifric:factory:plant-1
 #   If empty: escalation to machine builders through IFRIC is off.
