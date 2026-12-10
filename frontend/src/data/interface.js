@@ -319,12 +319,13 @@ const sessionRights = {
 }
 const sessionResult = { valid: 'boolean', user: { $optional: user }, factoryId: '?string', companyId: '?string', tokenExpiresInS: '?number', ...sessionRights }
 
-/** A role of a role set: a client role (`client` named) or a realm role (`client` null). */
-const roleRef = { role: 'string', client: '?string' }
+/** A role of a role set: a client role (`client` named) or a realm role (`client` null), and how it reads (`label`). */
+const roleRef = { role: 'string', client: '?string', label: 'string' }
 const managedUser = {
   id: 'string', username: 'string', firstName: '?string', lastName: '?string', email: '?string',
   enabled: 'boolean', passwordChangePending: 'boolean', tenantAdmin: 'boolean',
-  roleSets: [{ set: 'string', status: { $enum: ROLE_SET_STATES }, missing: [roleRef] }],
+  // `missing`: the roles of a partial set the user lacks, as they read (`Factory-Admin on fuseki`).
+  roleSets: [{ set: 'string', status: { $enum: ROLE_SET_STATES }, missing: ['string'] }],
 }
 
 /**

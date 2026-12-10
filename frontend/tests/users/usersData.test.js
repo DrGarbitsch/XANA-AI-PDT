@@ -36,7 +36,7 @@ describe('mock users: who may', () => {
     expect(answer).toMatchObject({ configured: true, total: 30, more: true, first: 0, max: 25 })
     expect(answer.users).toHaveLength(25)
     expect(answer.roleSets.map((s) => s.name)).toEqual(['Factory-Admin', 'Factory-Reader', 'KMS deployer'])
-    expect(answer.roleSets[2].roles).toEqual([{ role: 'kms-admin', client: null }])
+    expect(answer.roleSets[2].roles).toEqual([{ role: 'kms-admin', client: null, label: 'realm role kms-admin' }])
     const next = await users.listUsers({ first: 25 })
     expect(next).toMatchObject({ more: false, first: 25 })
     expect(next.users).toHaveLength(5)
@@ -86,7 +86,7 @@ describe('mock users: role sets', () => {
   test('held, partial with the missing roles, and none', async () => {
     asSuperuser()
     const mary = await byName('mary.smith')
-    expect(mary.roleSets[0]).toEqual({ set: 'factory-admin', status: 'partial', missing: [{ role: 'Factory-Admin', client: 'fuseki' }] })
+    expect(mary.roleSets[0]).toEqual({ set: 'factory-admin', status: 'partial', missing: ['Factory-Admin on fuseki'] })
     expect(sets(await byName('john.smith'))).toEqual({ 'factory-admin': 'none', 'factory-reader': 'held', 'kms-deployer': 'none' })
   })
 
@@ -229,6 +229,18 @@ describe('backend users source', () => {
     })
   })
 
+  test('role sets keyed by set, with `state` and missing roles as they read or as roles', async () => {
+    fake({ configured: true, roleSets: [{ id: 'factory-admin', name: 'Factory-Admin', roles: [{ client: 'fuseki', role: 'Factory-Admin' }] }], users: [{
+      id: '1', username: 'm', roleSets: { 'factory-admin': { state: 'partial', missing: ['Factory-Admin on fuseki'] }, 'kms-deployer': { state: 'partial', missing: [{ role: 'kms-admin', client: null }] } },
+    }] })
+    const answer = await area.listUsers()
+    expect(answer.roleSets[0].roles).toEqual([{ role: 'Factory-Admin', client: 'fuseki', label: 'Factory-Admin on fuseki' }])
+    expect(answer.users[0].roleSets).toEqual([
+      { set: 'factory-admin', status: 'partial', missing: ['Factory-Admin on fuseki'] },
+      { set: 'kms-deployer', status: 'partial', missing: ['realm role kms-admin'] },
+    ])
+  })
+
   test('a sparse answer still has the interface shape', async () => {
     fake({ configured: false })
     expect(await area.listUsers()).toEqual({ configured: false, reason: null, roleSets: [], users: [], total: 0, more: false, first: 0, max: 0 })
@@ -240,7 +252,7 @@ describe('backend users source', () => {
     const calls = fake({ user: { id: '9', username: 'anna', role_sets: [] }, temporary_password: 'secret-once' })
     const created = await area.createUser({ username: 'anna', firstName: 'Anna', lastName: 'Berg', email: 'anna@example.org', roleSets: ['factory-reader'] })
     expect(created.temporaryPassword).toBe('secret-once')
-    expect(calls[0]).toMatchObject({ url: '/api/users', method: 'POST', body: { username: 'anna', first_name: 'Anna', last_name: 'Berg', email: 'anna@example.org', role_sets: ['factory-reader'] } })
+    expect(calls[0]).toMatchObject({ url: '/api/users', method: 'POST', body: { username: 'anna', firstName: 'Anna', lastName: 'Berg', email: 'anna@example.org', roleSets: ['factory-reader'] } })
     expect(calls[0].headers['X-XANA-Request']).toBe('1')
 
     const more = fake({ id: 'a/b', username: 'x', role_sets: [] })
@@ -248,7 +260,7 @@ describe('backend users source', () => {
     await area.disableUser('a/b')
     await area.enableUser('a/b')
     expect(more.map((c) => [c.method, c.url, c.body])).toEqual([
-      ['PUT', '/api/users/a%2Fb/roles', { role_sets: ['kms-deployer'] }],
+      ['PUT', '/api/users/a%2Fb/roles', { roleSets: ['kms-deployer'] }],
       ['POST', '/api/users/a%2Fb/disable', undefined],
       ['POST', '/api/users/a%2Fb/enable', undefined],
     ])

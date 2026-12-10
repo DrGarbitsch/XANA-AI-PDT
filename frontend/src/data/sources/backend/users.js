@@ -18,16 +18,33 @@ import { request, seg } from './http'
 /**
  * User management through the backend's `/api/users` routes (for a tenant superuser; the backend checks).
  *
- * The backend's field names are read here and nowhere else: `request` turns its snake_case keys into camelCase, and
- * the functions below give the interface's shapes (see `SHAPES.users` in interface.js). Values, such as a role
- * set's identifier, are never changed.
+ * The backend's field names are read here and nowhere else: `request` turns snake_case keys of its answers into
+ * camelCase, and the functions below give the interface's shapes (see `SHAPES.users` in interface.js). These routes
+ * take their request bodies in camelCase (`firstName`, `roleSets`). Values, such as a role set's identifier, are
+ * never changed.
  */
 
 const AREA = 'users'
 const list = (value) => (Array.isArray(value) ? value : [])
 
-/** A role of a role set: a client role, or a realm role (`client` null). */
-const roleRef = (r = {}) => ({ role: r.role ?? r.name, client: r.client ?? r.clientId ?? null })
+/** How a role reads: `Factory-Admin on scorpio`, or `realm role kms-admin`. */
+const labelOf = ({ role, client }) => (client ? `${role} on ${client}` : `realm role ${role}`)
+
+/** A role of a role set: a client role, or a realm role (`client` null), with how it reads. */
+function roleRef(r = {}) {
+  const ref = { role: r.role ?? r.name, client: r.client ?? r.clientId ?? null }
+  return { ...ref, label: r.label ?? labelOf(ref) }
+}
+
+/** A user's role sets, as a list in the backend's order; the backend may key them by set. */
+function userSets(sets) {
+  const entries = Array.isArray(sets) ? sets.map((s) => [s.set ?? s.id, s]) : Object.entries(sets ?? {})
+  return entries.map(([set, s]) => ({
+    set,
+    status: s.status ?? s.state,
+    missing: list(s.missing).map((m) => (typeof m === 'string' ? m : roleRef(m).label)),
+  }))
+}
 
 /** A user as listed: its role sets held, partial (with the missing roles) or none. */
 export function userFromBackend(u = {}) {
@@ -40,7 +57,7 @@ export function userFromBackend(u = {}) {
     enabled: u.enabled !== false,
     passwordChangePending: Boolean(u.passwordChangePending),
     tenantAdmin: Boolean(u.tenantAdmin),
-    roleSets: list(u.roleSets).map((s) => ({ set: s.set ?? s.id, status: s.status, missing: list(s.missing).map(roleRef) })),
+    roleSets: userSets(u.roleSets),
   }
 }
 
@@ -77,12 +94,12 @@ export const users = {
     usersFromBackend(await request(AREA, 'GET', '/api/users', { params: { search, first, max } })),
   createUser: async ({ username, firstName, lastName, email, roleSets = [] } = {}) => {
     const answer = await request(AREA, 'POST', '/api/users', {
-      body: { username, first_name: firstName, last_name: lastName, email, role_sets: roleSets },
+      body: { username, firstName, lastName, email, roleSets },
     })
     return { user: userFromBackend(answer?.user), temporaryPassword: answer?.temporaryPassword }
   },
   setUserRoles: async (id, roleSets = []) =>
-    userFromBackend(await request(AREA, 'PUT', `/api/users/${seg(id)}/roles`, { body: { role_sets: roleSets } })),
+    userFromBackend(await request(AREA, 'PUT', `/api/users/${seg(id)}/roles`, { body: { roleSets } })),
   disableUser: async (id) => userFromBackend(await request(AREA, 'POST', `/api/users/${seg(id)}/disable`)),
   enableUser: async (id) => userFromBackend(await request(AREA, 'POST', `/api/users/${seg(id)}/enable`)),
   resetUserPassword: async (id) => {

@@ -34,14 +34,17 @@ export const NO_DATABASE = 'User management is only written to the log: there is
 const MAX_PAGE = 100
 const RECORD_SIZE = 50
 
+const key = ({ role, client }) => (client ? `${client}/${role}` : role)
+const label = ({ role, client }) => (client ? `${role} on ${client}` : `realm role ${role}`)
+
 /** The role sets XANA assigns, and nothing else. */
+const ref = (role, client = null) => ({ role, client, label: label({ role, client }) })
 export const ROLE_SETS = [
-  { id: 'factory-admin', name: 'Factory-Admin', roles: [{ role: 'Factory-Admin', client: 'scorpio' }, { role: 'Factory-Admin', client: 'fuseki' }] },
-  { id: 'factory-reader', name: 'Factory-Reader', roles: [{ role: 'Factory-Reader', client: 'scorpio' }, { role: 'Factory-Reader', client: 'fuseki' }] },
-  { id: 'kms-deployer', name: 'KMS deployer', roles: [{ role: 'kms-admin', client: null }] },
+  { id: 'factory-admin', name: 'Factory-Admin', roles: [ref('Factory-Admin', 'scorpio'), ref('Factory-Admin', 'fuseki')] },
+  { id: 'factory-reader', name: 'Factory-Reader', roles: [ref('Factory-Reader', 'scorpio'), ref('Factory-Reader', 'fuseki')] },
+  { id: 'kms-deployer', name: 'KMS deployer', roles: [ref('kms-admin')] },
 ]
 
-const key = ({ role, client }) => (client ? `${client}/${role}` : role)
 const rolesOf = (...ids) => ids.flatMap((id) => ROLE_SETS.find((s) => s.id === id).roles.map(key))
 const err = (kind, message) => new DataError('users', kind, message)
 const settings = () => ({ ...(currentControls().users ?? {}) })
@@ -82,7 +85,7 @@ function view(u) {
   const roleSets = ROLE_SETS.map((s) => {
     const missing = s.roles.filter((r) => !u.roles.includes(key(r)))
     const status = missing.length === 0 ? 'held' : missing.length < s.roles.length ? 'partial' : 'none'
-    return { set: s.id, status, missing: status === 'partial' ? missing.map((r) => ({ ...r })) : [] }
+    return { set: s.id, status, missing: status === 'partial' ? missing.map(label) : [] }
   })
   const { roles: _roles, ...rest } = u
   return structuredClone({ ...rest, roleSets })

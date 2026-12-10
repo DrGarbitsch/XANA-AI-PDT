@@ -12,22 +12,19 @@
     "enabled": true,
     "password_change_pending": true,
     "tenant_admin": false,
-    "role_sets": [
-      {
-        "set": "factory-admin",
-        "status": "held",
+    "role_sets": {
+      "factory-admin": {
+        "state": "held",
         "missing": []
       },
-      {
-        "set": "factory-reader",
-        "status": "none",
+      "factory-reader": {
+        "state": "none",
         "missing": []
       },
-      {
-        "set": "kms-deployer",
-        "status": "held",
+      "kms-deployer": {
+        "state": "held",
         "missing": []
       }
-    ]
+    }
   }
 }

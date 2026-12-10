@@ -19,7 +19,7 @@ import { users as usersApi, USERS_PAGE_SIZE } from '../../data'
 import { useData } from '../../data/useData'
 import { Button, Card, DataView, StatusBadge } from '../../ui/components'
 import { formatTime } from '../../ui/format'
-import { actionText, fullName, noRightText, notConfiguredText, OUTCOME_LABELS, roleText, setName, setRolesText } from './roleSets'
+import { actionText, fullName, noRightText, notConfiguredText, OUTCOME_LABELS, setName, setRolesText } from './roleSets'
 import { DeleteUserDialog, NewUserDialog, ResetPasswordDialog, RolesDialog } from './UserDialogs'
 import './users.css'
 
@@ -184,7 +184,7 @@ function UserSets({ user, roleSets }) {
             {s.status === 'held' ? name : (
               <>
                 {name} <span className="users__partial">(partial)</span>
-                <span className="muted users__missing"> missing: {s.missing.map(roleText).join(', ')}</span>
+                <span className="muted users__missing"> missing: {s.missing.join(', ')}</span>
               </>
             )}
           </li>

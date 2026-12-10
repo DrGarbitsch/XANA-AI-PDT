@@ -17,7 +17,7 @@ import { useId, useRef, useState } from 'react'
 import { users } from '../../data'
 import { Button, Dialog } from '../../ui/components'
 import { copyText } from '../../ui/clipboard'
-import { heldSets, roleText, setRolesText } from './roleSets'
+import { heldSets, setRolesText } from './roleSets'
 
 /**
  * The dialogs of the Users area. Each is mounted only while open, so what it held, a temporary password above all,
@@ -59,7 +59,7 @@ function RoleSetChoice({ roleSets, chosen, onChange, partial = [], disabled }) {
             <input type="checkbox" checked={chosen.includes(set.id)} onChange={() => toggle(set.id)} disabled={disabled} />
             <span>
               <strong>{set.name}</strong> <span className="muted">({setRolesText(set)})</span>
-              {missing && <span className="muted"> — held partially, missing: {missing.map(roleText).join(', ')}</span>}
+              {missing && <span className="muted"> — held partially, missing: {missing.join(', ')}</span>}
             </span>
           </label>
         )

@@ -174,7 +174,7 @@ describe('backend source matches the documented shapes (recorded backend)', () =
   test('users.listUsers: a partial role set names the missing roles', async () => {
     replay(fixtures['users.listUsers'])
     const { users } = await bindArea('users', backend.users).listUsers()
-    expect(users.find((u) => u.username === 'mary.smith').roleSets[0]).toEqual({ set: 'factory-admin', status: 'partial', missing: [{ role: 'Factory-Admin', client: 'fuseki' }] })
+    expect(users.find((u) => u.username === 'mary.smith').roleSets[0]).toEqual({ set: 'factory-admin', status: 'partial', missing: ['Factory-Admin on fuseki'] })
     expect(users.find((u) => u.username === 'admin')).toMatchObject({ tenantAdmin: true })
   })
 

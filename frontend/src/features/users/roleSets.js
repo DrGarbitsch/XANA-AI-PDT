@@ -17,7 +17,7 @@
 /** How the Users area names role sets, their roles and the actions on record. */
 
 /** A role as the identity provider holds it: `Factory-Admin on scorpio`, or `realm role kms-admin`. */
-export const roleText = ({ role, client }) => (client ? `${role} on ${client}` : `realm role ${role}`)
+export const roleText = ({ role, client, label }) => label ?? (client ? `${role} on ${client}` : `realm role ${role}`)
 
 /** What a role set consists of, e.g. `Factory-Admin on scorpio, Factory-Admin on fuseki`. */
 export const setRolesText = (set) => set.roles.map(roleText).join(', ')
