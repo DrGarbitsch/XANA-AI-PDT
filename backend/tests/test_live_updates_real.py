@@ -503,9 +503,9 @@ async def test_updates_go_on_past_the_tokens_life_and_after_the_broker_restarts(
     settings = make_settings(keycloak_url=KEYCLOAK)
     session = KeycloakSession(settings)
     try:
-        await session.connect("operator", "operator")
-        first = session.token()
-        live, _ = live_updates(token=session.token, sign_in=True, url=PLATFORM, notify=PLATFORM_NOTIFY)
+        operator = await session.connect("operator", "operator")
+        first = operator.token()
+        live, _ = live_updates(token=operator.token, sign_in=True, url=PLATFORM, notify=PLATFORM_NOTIFY)
         live.start()
         await state_is(live, "active")
         await arrives(live, entity, 1)
@@ -513,7 +513,7 @@ async def test_updates_go_on_past_the_tokens_life_and_after_the_broker_restarts(
         assert first in created["notification"]["endpoint"]["uri"]
 
         await asyncio.sleep(75)  # the first token has run out
-        assert session.token() != first
+        assert operator.token() != first
         [renewed] = await ours()
         assert first not in renewed["notification"]["endpoint"]["uri"]
         await arrives(live, entity, 2)
@@ -527,7 +527,6 @@ async def test_updates_go_on_past_the_tokens_life_and_after_the_broker_restarts(
         await live.stop()
         await none_left()
     finally:
-        await session.logout()
         await session.close()
         httpx.put(realm, headers=headers, json={"accessTokenLifespan": before})
 

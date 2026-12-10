@@ -35,7 +35,8 @@ from app.events.subscription import (
     BROKER_UNREACHABLE,
     DELIVERY_FAILING,
     FAILED,
-    REFUSED,
+    NO_SERVICE_CLIENT,
+    NOT_CONFIGURED,
     SUBSCRIPTION_ID,
     TENANT_LIMIT,
     WAITING,
@@ -48,7 +49,7 @@ from app.memory.migrate import Migrator
 from app.memory.store import Database, StoreRefused, StoreUnavailable
 from app.runs.manager import RunRecord
 from app.runs.model import RunState
-from tests.conftest import make_settings
+from tests.conftest import CLOSED_PG, make_settings
 from tests.runs_support import (
     FAIL,
     GATED,
@@ -934,8 +935,8 @@ class Clock:
 
 
 def watch(
-    fake, token=lambda: None, identity_required=False, clock=None, identity_problem=lambda: None, by_operator=None,
-    **settings,
+    fake, token=lambda: None, identity_required=False, clock=None, identity_problem=lambda: None,
+    identity_configured=True, **settings,
 ):  # fmt: skip
     values = {
         "callback_base_url": "http://xana:8000/",
@@ -949,8 +950,8 @@ def watch(
         transport=httpx.MockTransport(fake),
         clock=clock or Clock(),
         tick_s=0.01,
-        **({"by_operator": by_operator} if by_operator else {}),
         identity_problem=identity_problem,
+        identity_configured=identity_configured,
     )
 
 
@@ -1083,7 +1084,7 @@ async def test_a_refusal_says_why_without_the_secret_and_tries_again(status_code
     subscription = watch(fake)
     with caplog.at_level(logging.DEBUG):
         await subscription.check()
-    assert subscription.state == (REFUSED if status_code in (401, 403) else FAILED)
+    assert subscription.state == FAILED
     assert str(status_code) in subscription.detail
     assert SECRET not in subscription.detail
     assert SECRET not in caplog.text
@@ -1176,8 +1177,8 @@ async def test_everything_refused_says_why_and_comes_back(caplog):
     fake.read_answer = fake.list_answer = fake.update_answer = 403
     with caplog.at_level(logging.DEBUG):
         await checked_minutes(subscription, clock, 1)
-    assert subscription.state == REFUSED
-    assert "HTTP 403" in subscription.detail and "lacks access" in subscription.detail
+    assert subscription.state == FAILED
+    assert "HTTP 403" in subscription.detail and "service identity lacks access" in subscription.detail
     assert SECRET not in subscription.detail and "quoted" not in subscription.detail
     assert SECRET not in caplog.text
     fake.update_answer = None
@@ -1243,6 +1244,27 @@ def test_not_configured_doesnt_start():
     assert subscription.state == "not_configured"
     subscription.start()
     assert subscription._task is None
+
+
+async def test_without_a_service_client_under_sign_in_it_is_not_configured_whoever_signs_in():
+    fake = Broker()
+    tokens = [None]
+    subscription = watch(fake, token=lambda: tokens[0], identity_required=True, identity_configured=False)
+    assert (subscription.state, subscription.detail) == (NOT_CONFIGURED, NO_SERVICE_CLIENT)
+    assert "KEYCLOAK_SERVICE_CLIENT_ID" in NO_SERVICE_CLIENT
+    subscription.start()
+    assert subscription._task is None
+    tokens[0] = "an-operators-token"  # never asked for one, but even if a token were there
+    await subscription.check()
+    assert (subscription.state, subscription.detail) == (NOT_CONFIGURED, NO_SERVICE_CLIENT)
+    assert fake.calls == []
+
+
+async def test_with_sign_in_off_no_service_client_is_needed():
+    fake = Broker()
+    subscription = watch(fake, identity_required=False, identity_configured=False)
+    await subscription.check()
+    assert subscription.state == ACTIVE and fake.calls[0][3] is None
 
 
 # ── In the health report ─────────────────────────────────────────────────────
@@ -1471,7 +1493,7 @@ def platform():
     thread.join()
 
 
-def whole_app(url, platform, service_client=True):
+def whole_app(url, platform, service_client=True, **extra):
     values = {
         "postgres_memory_url": url,
         "ngsi_url": platform,
@@ -1481,7 +1503,7 @@ def whole_app(url, platform, service_client=True):
     }
     if service_client:
         values |= {"keycloak_service_client_id": "xana-events", "keycloak_service_client_secret": "service-secret"}
-    return create_app(make_settings(**values))
+    return create_app(make_settings(**(values | extra)))
 
 
 def entity_reads(run_finished_after=0):
@@ -1506,18 +1528,49 @@ async def test_a_triggered_run_with_nobody_signed_in_uses_the_service_identity(u
     async with app.router.lifespan_context(app), await app_client(app) as client:
         await wait_for_token(app)
         await client.post("/events/alert", json={"machine_id": MACHINE, "issue": "x"}, headers=AUTH)
+        await sign_in(client)  # to read the run, after it started
         [listed] = await runs_are(client, 1)
         await finished_round(client, listed["run_id"])
         assert entity_reads()
         assert set(entity_reads()) == {"Bearer service-token"}
 
 
-@pytest.mark.db
-async def test_the_machine_watch_knows_it_uses_the_service_identity(url, platform):
-    app = whole_app(url, platform)
-    async with app.router.lifespan_context(app):
+async def sign_in(client):
+    signed_in = await client.post(
+        "/api/auth/connect", json={"username": "operator", "password": "x"}, headers={"X-XANA-Request": "1"}
+    )
+    assert signed_in.status_code == 200, signed_in.text
+    return signed_in
+
+
+async def test_operators_signing_in_and_out_change_nothing_of_the_machine_watch(platform):
+    app = whole_app(CLOSED_PG, platform, callback_base_url="http://xana:8000")
+    async with app.router.lifespan_context(app), await app_client(app) as client:
         await wait_for_token(app)
-        assert app.state.machine_watch._by_operator() is False
+        watch_ = app.state.machine_watch
+        watch_.wake()  # the token is there: don't wait for the next try
+        await eventually(lambda: watch_.state == ACTIVE)
+        made = [grant for grant in _Platform.grants]
+        assert made == ["client_credentials"]
+        await sign_in(client)
+        assert (await client.post("/api/auth/logout", headers={"X-XANA-Request": "1"})).status_code == 204
+        await asyncio.sleep(0.05)
+        assert watch_.state == ACTIVE
+        assert watch_._token == app.state.service_identity.token
+        assert app.state.session.on_sign_in == [app.state.gateway_connection.on_sign_in]
+
+
+async def test_without_a_service_client_the_machine_watch_is_not_configured_whoever_signs_in(platform):
+    app = whole_app(CLOSED_PG, platform, service_client=False, callback_base_url="http://xana:8000")
+    async with app.router.lifespan_context(app), await app_client(app) as client:
+        await sign_in(client)
+        await asyncio.sleep(0.05)
+        assert (app.state.machine_watch.state, app.state.machine_watch.detail) == (NOT_CONFIGURED, NO_SERVICE_CLIENT)
+        assert not [path for path, _ in _Platform.reads if "subscriptions" in path]
+        report = await client.get("/api/diagnostics", params={"fresh": "true"})
+        check = next(c for c in report.json()["checks"] if c["id"] == "machine_events")
+        assert (check["status"], check["detail"]) == ("ok", NO_SERVICE_CLIENT)
+        assert "machine_events" not in {a["id"] for a in report.json()["access"]}
 
 
 @pytest.mark.db
@@ -1525,19 +1578,19 @@ async def test_a_triggered_run_uses_it_with_an_operator_signed_in_too_and_after_
     app = whole_app(url, platform)
     async with app.router.lifespan_context(app), await app_client(app) as client:
         await wait_for_token(app)
-        signed_in = await client.post("/api/auth/connect", json={"username": "operator", "password": "x"})
-        assert signed_in.status_code == 200
+        await sign_in(client)
         await client.post("/events/alert", json={"machine_id": MACHINE, "issue": "x"}, headers=AUTH)
         [listed] = await runs_are(client, 1)
         run_id = listed["run_id"]
         await finished_round(client, run_id)
         assert set(entity_reads()) == {"Bearer service-token"}
 
-    # An answer after the restart: a new round, with nobody signed in.
+    # An answer after the restart: a new round. The run is a triggered one, so not the operator's token.
     _Platform.reads.clear()
     app = whole_app(url, platform)
     async with app.router.lifespan_context(app), await app_client(app) as client:
         await wait_for_token(app)
+        await sign_in(client)
         await clarify(client, run_id)
         await finished_round(client, run_id)
         assert set(entity_reads()) == {"Bearer service-token"}
@@ -1548,17 +1601,17 @@ async def test_a_run_an_operator_started_never_uses_the_service_identity(url, pl
     app = whole_app(url, platform)
     async with app.router.lifespan_context(app), await app_client(app) as client:
         await wait_for_token(app)
+        await sign_in(client)
         run_id = await start(client, MACHINE)
         await finished_round(client, run_id)
         assert entity_reads()
-        assert set(entity_reads()) == {None}
+        assert set(entity_reads()) == {f"Bearer {_operator_jwt()}"}
 
         _Platform.reads.clear()
-        await client.post("/api/auth/connect", json={"username": "operator", "password": "x"})
         await clarify(client, run_id)
         await finished_round(client, run_id)
         assert entity_reads()
-        assert "Bearer service-token" not in set(entity_reads())
+        assert set(entity_reads()) == {f"Bearer {_operator_jwt()}"}
 
 
 @pytest.mark.db
@@ -1566,24 +1619,30 @@ async def test_the_routes_under_api_never_use_the_service_identity(url, platform
     app = whole_app(url, platform)
     async with app.router.lifespan_context(app), await app_client(app) as client:
         await wait_for_token(app)
+        await sign_in(client)
         _Platform.reads.clear()
         await client.get("/api/ngsi/types")
         await client.get(f"/api/ngsi/entities/{MACHINE}")
         await client.get("/api/diagnostics?fresh=true")
         assert _Platform.reads
-        assert all(token is None for _, token in _Platform.reads)
+        # The operator's token where one is sent: the routes' own, and the health report's access check.
+        assert {token for _, token in _Platform.reads} <= {None, f"Bearer {_operator_jwt()}"}
+        assert f"Bearer {_operator_jwt()}" in {token for _, token in _Platform.reads}
 
 
 @pytest.mark.db
-async def test_without_a_service_client_a_triggered_run_uses_the_operator(url, platform):
+async def test_without_a_service_client_a_triggered_run_starts_and_carries_no_token(url, platform):
+    """Never the operator's token, although one is signed in."""
     app = whole_app(url, platform, service_client=False)
     async with app.router.lifespan_context(app), await app_client(app) as client:
-        await client.post("/api/auth/connect", json={"username": "operator", "password": "x"})
-        await client.post("/events/alert", json={"machine_id": MACHINE, "issue": "x"}, headers=AUTH)
+        await sign_in(client)
+        accepted = await client.post("/events/alert", json={"machine_id": MACHINE, "issue": "x"}, headers=AUTH)
+        assert accepted.json()["accepted"] == 1
         [listed] = await runs_are(client, 1)
+        assert listed["source"] == "alert"
         await finished_round(client, listed["run_id"])
         assert entity_reads()
-        assert all(token and token != "Bearer service-token" for token in entity_reads())
+        assert set(entity_reads()) == {None}
 
 
 _DOUBLE = "http://www.w3.org/2001/XMLSchema#double"
@@ -1604,17 +1663,6 @@ def test_a_declared_value_in_a_notification(value, shown):
     assert event.issue == f"Machine event: alarmLevel={shown}"
 
 
-@pytest.mark.parametrize("status", [401, 403])
-async def test_a_subscription_the_broker_refuses_to_the_identity_is_refused_not_failed(status):
-    def refusing(request):
-        return httpx.Response(status, json={"title": "no"})
-
-    subscription = watch(refusing, token=lambda: "t")
-    await subscription.check()
-    assert subscription.state == REFUSED
-    assert "lacks access" in subscription.detail
-
-
 async def test_another_failure_stays_failed():
     subscription = watch(lambda request: httpx.Response(500))
     await subscription.check()
@@ -1623,13 +1671,12 @@ async def test_another_failure_stays_failed():
 
 @pytest.mark.parametrize("status", [401, 403])
 async def test_a_subscription_refused_to_the_service_identity_is_a_failure(status):
-    """Only the operator's identity makes a refusal a matter of access; a service identity's refusal is an outage."""
+    """The subscription only ever uses the service identity: its refusal is an outage of machine events."""
 
     def refusing(request):
         return httpx.Response(status, json={"title": "no"})
 
-    subscription = watch(refusing, token=lambda: "service", by_operator=lambda: False)
+    subscription = watch(refusing, token=lambda: "service", identity_required=True)
     await subscription.check()
     assert subscription.state == FAILED
-    assert subscription.by_operator is False
     assert "service identity lacks access" in subscription.detail

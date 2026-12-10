@@ -24,10 +24,11 @@ import uuid
 from contextlib import asynccontextmanager
 
 import pytest
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 
 from app.api import auth, errors, ngsi
+from app.api.operator import require_operator
 from app.auth import KeycloakSession
 from app.memory.migrate import Migrator
 from app.memory.store import Database
@@ -38,6 +39,7 @@ pytestmark = pytest.mark.services
 KEYCLOAK = os.environ.get("TEST_KEYCLOAK_URL")
 MEMORY = os.environ.get("TEST_MEMORY_URL")
 needs_services = pytest.mark.skipif(not (KEYCLOAK and MEMORY), reason="TEST_KEYCLOAK_URL and TEST_MEMORY_URL not set")
+HEADER = {"X-XANA-Request": "1"}
 
 
 @pytest.fixture
@@ -58,12 +60,13 @@ def client():
     app.state.contexts = ContextAllowList(db, [])
     errors.install(app)
     app.include_router(auth.router)
-    app.include_router(ngsi.router)
-    with TestClient(app) as client:
+    app.include_router(ngsi.router, dependencies=[Depends(require_operator)])
+    with TestClient(app, headers=HEADER) as client:
         yield client
 
 
 def sign_in(client, username):
+    client.cookies.clear()
     answer = client.post("/api/auth/connect", json={"username": username, "password": username})
     assert answer.status_code == 200 and answer.json()["user"]["username"] == username
 
