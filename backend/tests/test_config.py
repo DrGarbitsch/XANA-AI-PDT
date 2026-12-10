@@ -252,7 +252,9 @@ def test_user_management_settings_have_defaults():
 def test_user_management_client_id_without_its_secret_is_refused():
     with pytest.raises(ConfigError) as error:
         load_settings(_env_file=None, keycloak_url="http://k/auth", keycloak_user_admin_client_id="xana-user-admin")
-    assert "KEYCLOAK_USER_ADMIN_CLIENT_ID and KEYCLOAK_USER_ADMIN_CLIENT_SECRET must be set together" in str(error.value)
+    assert "KEYCLOAK_USER_ADMIN_CLIENT_ID and KEYCLOAK_USER_ADMIN_CLIENT_SECRET must be set together" in str(
+        error.value
+    )
 
 
 def test_user_management_secret_without_its_id_is_refused():

@@ -236,9 +236,7 @@ class Settings(BaseSettings):
     @model_validator(mode="after")
     def _user_management_is_complete(self) -> Settings:
         if bool(self.keycloak_user_admin_client_id) != bool(self.keycloak_user_admin_client_secret):
-            raise ValueError(
-                "KEYCLOAK_USER_ADMIN_CLIENT_ID and KEYCLOAK_USER_ADMIN_CLIENT_SECRET must be set together"
-            )
+            raise ValueError("KEYCLOAK_USER_ADMIN_CLIENT_ID and KEYCLOAK_USER_ADMIN_CLIENT_SECRET must be set together")
         if self.keycloak_user_admin_client_id and not self.keycloak_url:
             raise ValueError("KEYCLOAK_URL is required when KEYCLOAK_USER_ADMIN_CLIENT_ID is set")
         return self
