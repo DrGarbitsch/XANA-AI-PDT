@@ -1,0 +1,42 @@
+{
+  "note": "Hand-written from the spec (tenant-user-management), not recorded; re-record with scripts/record-backend-fixtures.mjs once the backend serves /api/users.",
+  "method": "GET",
+  "path": "/api/users/actions",
+  "status": 200,
+  "body": {
+    "actions": [
+      {
+        "at": "2026-12-10T10:05:00.000000+00:00",
+        "operator_id": "8f1c2e4a-0000-4000-8000-000000000000",
+        "operator_username": "admin",
+        "target_id": "8f1c2e4a-0000-4000-8000-000000000001",
+        "target_username": "anna",
+        "action": "roles",
+        "sets_before": [
+          "factory-reader"
+        ],
+        "sets_after": [
+          "factory-reader",
+          "kms-deployer"
+        ],
+        "outcome": "succeeded",
+        "message": null
+      },
+      {
+        "at": "2026-12-10T10:00:00.000000+00:00",
+        "operator_id": "8f1c2e4a-0000-4000-8000-000000000000",
+        "operator_username": "admin",
+        "target_id": "8f1c2e4a-0000-4000-8000-000000000001",
+        "target_username": "anna",
+        "action": "create",
+        "sets_before": [],
+        "sets_after": [
+          "factory-reader"
+        ],
+        "outcome": "succeeded",
+        "message": null
+      }
+    ],
+    "detail": null
+  }
+}

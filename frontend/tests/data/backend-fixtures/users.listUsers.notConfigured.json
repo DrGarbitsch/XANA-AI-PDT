@@ -1,0 +1,16 @@
+{
+  "note": "Hand-written from the spec (tenant-user-management), not recorded; re-record with scripts/record-backend-fixtures.mjs once the backend serves /api/users.",
+  "method": "GET",
+  "path": "/api/users",
+  "status": 200,
+  "body": {
+    "configured": false,
+    "reason": "The user management client is not set up.",
+    "role_sets": [],
+    "users": [],
+    "total": 0,
+    "more": false,
+    "first": 0,
+    "max": 0
+  }
+}

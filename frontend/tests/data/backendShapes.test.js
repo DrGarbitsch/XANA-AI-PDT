@@ -113,6 +113,15 @@ const ARGS = {
   'entities.getAttributeStatus': () => ['urn:m'],
   'entities.listTypesAt': () => ['2026-01-01T00:00:00Z'],
   'entities.queryEntitiesAt': () => ['2026-01-01T00:00:00Z', { type: 'Machine' }],
+  // Hand-written from the spec until the backend serves /api/users (see each fixture's note).
+  'users.listUsers': () => [{ first: 0, max: 25 }],
+  'users.createUser': () => [{ username: 'anna', firstName: 'Anna', lastName: 'Berg', email: 'anna@example.org', roleSets: ['factory-reader'] }],
+  'users.setUserRoles': (f) => [f.path.split('/')[3], ['factory-admin', 'kms-deployer']],
+  'users.disableUser': (f) => [f.path.split('/')[3]],
+  'users.enableUser': (f) => [f.path.split('/')[3]],
+  'users.resetUserPassword': (f) => [f.path.split('/')[3]],
+  'users.deleteUser': (f) => [f.path.split('/')[3], { confirm: 'anna' }],
+  'users.listUserActions': () => [],
 }
 
 /** Answers every request with the recorded response; records the request method. */
@@ -152,6 +161,21 @@ describe('backend source matches the documented shapes (recorded backend)', () =
       kind: 'conflict',
       message: fixture.body.error.message,
     })
+  })
+
+  test('users.listUsers: not configured says why and lists nothing', async () => {
+    const fixture = fixtures['users.listUsers.notConfigured']
+    replay(fixture)
+    const answer = await bindArea('users', backend.users).listUsers()
+    expect(checkShape(answer, SHAPES.users.listUsers)).toEqual([])
+    expect(answer).toMatchObject({ configured: false, reason: fixture.body.reason, users: [], roleSets: [] })
+  })
+
+  test('users.listUsers: a partial role set names the missing roles', async () => {
+    replay(fixtures['users.listUsers'])
+    const { users } = await bindArea('users', backend.users).listUsers()
+    expect(users.find((u) => u.username === 'mary.smith').roleSets[0]).toEqual({ set: 'factory-admin', status: 'partial', missing: [{ role: 'Factory-Admin', client: 'fuseki' }] })
+    expect(users.find((u) => u.username === 'admin')).toMatchObject({ tenantAdmin: true })
   })
 
   test('a recorded run carries steps of every analysis node and the state data the run view reads', async () => {

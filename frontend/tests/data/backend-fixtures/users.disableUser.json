@@ -1,0 +1,33 @@
+{
+  "note": "Hand-written from the spec (tenant-user-management), not recorded; re-record with scripts/record-backend-fixtures.mjs once the backend serves /api/users.",
+  "method": "POST",
+  "path": "/api/users/8f1c2e4a-0000-4000-8000-000000000001/disable",
+  "status": 200,
+  "body": {
+    "id": "8f1c2e4a-0000-4000-8000-000000000001",
+    "username": "anna",
+    "first_name": "Anna",
+    "last_name": "Berg",
+    "email": "anna@example.org",
+    "enabled": false,
+    "password_change_pending": true,
+    "tenant_admin": false,
+    "role_sets": [
+      {
+        "set": "factory-admin",
+        "status": "none",
+        "missing": []
+      },
+      {
+        "set": "factory-reader",
+        "status": "held",
+        "missing": []
+      },
+      {
+        "set": "kms-deployer",
+        "status": "none",
+        "missing": []
+      }
+    ]
+  }
+}
