@@ -86,11 +86,15 @@ For each listed user the backend SHALL say, per role set, whether the user holds
 - **THEN** it is not listed, and any route naming its id answers `not_found`
 
 ### Requirement: Create a user
-`POST /api/users` SHALL create an enabled user with a username, optional first name, last name and e-mail, and the chosen role sets, with a temporary password that must be changed at the first sign-in. A taken username or e-mail SHALL be refused as `conflict`; an empty or invalid username or e-mail as `invalid`.
+`POST /api/users` SHALL create an enabled user with a username, first name, last name, e-mail and the chosen role sets, with a temporary password that must be changed at the first sign-in. All four fields SHALL be required, as the identity provider's user profile refuses a sign-in without them. A taken username or e-mail SHALL be refused as `conflict`; an empty or invalid field as `invalid`, naming it.
 
 #### Scenario: Created
 - **WHEN** a tenant superuser creates `anna` with *Factory-Reader*
 - **THEN** `anna` exists, is enabled, holds `Factory-Reader` on `scorpio` and `fuseki`, and must set a new password at her first sign-in
+
+#### Scenario: A field missing
+- **WHEN** a user is created without a last name
+- **THEN** it is refused as `invalid` naming the last name, and no request reaches the identity provider
 
 #### Scenario: Taken
 - **WHEN** a user `anna` exists and another `anna` is created

@@ -44,7 +44,7 @@ The UI SHALL show each user's role sets by their names, Factory-Admin, Factory-R
 - **THEN** the user's Factory-Admin is shown as partial, saying "missing: Factory-Admin on fuseki"
 
 ### Requirement: Create a user
-The UI SHALL offer *New user…* with username, first name, last name, optional e-mail and the three role sets to choose from, and after creating it SHALL show the temporary password once, with a way to copy it and the note that the user must change it at the first sign-in.
+The UI SHALL offer *New user…* with username, first name, last name and e-mail, all required, and the three role sets to choose from, and after creating it SHALL show the temporary password once, with a way to copy it and the note that the user must change it at the first sign-in.
 
 #### Scenario: Created
 - **WHEN** the superuser creates `anna` with Factory-Reader
@@ -53,6 +53,10 @@ The UI SHALL offer *New user…* with username, first name, last name, optional 
 #### Scenario: The password is gone after closing
 - **WHEN** the superuser closes that dialog
 - **THEN** the password is shown nowhere in the UI anymore
+
+#### Scenario: A field empty
+- **WHEN** the e-mail is left empty
+- **THEN** the form can't be sent and names the e-mail as required
 
 #### Scenario: Taken
 - **WHEN** the username is taken

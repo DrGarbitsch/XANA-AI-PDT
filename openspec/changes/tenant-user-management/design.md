@@ -63,8 +63,11 @@ The backend gets a token with the client-credentials grant for `KEYCLOAK_USER_AD
 until 30 seconds before it expires; it never leaves the admin client module, and it is never logged. The client's
 service account holds `realm-management` `view-users`, `query-users`, `manage-users`, `view-clients` (to find the
 `scorpio` and `fuseki` clients and their roles) and `view-realm` (the realm roles), and never `realm-admin`. Keycloak
-itself refuses to let `manage-users` assign `realm-management` roles the account doesn't hold, so even a leaked secret
-can't create a Keycloak administrator.
+itself refuses to let `manage-users` assign `realm-management` roles the account doesn't hold (measured on k3d:
+`realm-admin`, `manage-realm` and `manage-clients` are refused), so even a leaked secret can't create a realm
+administrator. It can, however, grant the five roles it holds, `manage-users` included, so a leaked secret can make
+another user administrator; XANA's allowlist (decision 4) is what keeps those roles out of XANA, and the secret must
+stay private.
 
 Alternatives:
 - *One `xana` client for background runs and user management*: one secret fewer, but a read-only diagnostic identity
@@ -100,7 +103,9 @@ assigning only the `scorpio` roles (users would lack the knowledge base's roles 
 
 ### 5. The user's lifecycle with Keycloak's admin API
 
-- **Create**: `POST /users` (enabled, username, names, e-mail, `requiredActions: [UPDATE_PASSWORD]`), the id from
+- **Create**: `POST /users` (enabled, username, first and last name, e-mail, all required because Keycloak 25's user
+  profile refuses a sign-in without them — measured on k3d: "Account is not fully set up";
+  `requiredActions: [UPDATE_PASSWORD]`), the id from
   `Location`, `PUT /users/{id}/reset-password` with a temporary credential, then the role mappings. If anything after
   the user's creation fails, the user is deleted again, so a half-made user is not left behind.
 - **Temporary password**: 20 characters from Python's `secrets` over letters and digits, returned once in the answer
