@@ -28,6 +28,7 @@ from counts as present, so nothing stops a render that apply would pass.
 {{- $makeKey := "Make one with: python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'" -}}
 {{- $value := dict -}}
 {{- range $k, $v := $c }}{{ $_ := set $value $k ($v | toString) }}{{ end -}}
+{{- with .resolved.serviceClientId }}{{ $_ := set $value "KEYCLOAK_SERVICE_CLIENT_ID" . }}{{ end -}}
 {{- /* The language model. */ -}}
 {{- if and (eq ($value.LLM_PROVIDER | default "") "anthropic") (not $has.ANTHROPIC_API_KEY) -}}
 {{- fail "ANTHROPIC_API_KEY is required when LLM_PROVIDER is anthropic" -}}

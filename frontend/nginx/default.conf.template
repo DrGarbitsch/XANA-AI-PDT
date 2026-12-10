@@ -21,6 +21,14 @@ map $http_upgrade $connection_upgrade {
     ''      close;
 }
 
+# The scheme the browser used: the Ingress's X-Forwarded-Proto when it sends one, as it ends TLS, else this
+# server's own. The backend marks the session cookie Secure from it; a client that claims https only gets a
+# stricter cookie.
+map $http_x_forwarded_proto $forwarded_proto {
+    default $http_x_forwarded_proto;
+    ''      $scheme;
+}
+
 server {
     listen 8080;
     root /usr/share/nginx/html;
@@ -30,7 +38,7 @@ server {
     # With the port: the backend compares it with the Origin of a WebSocket.
     proxy_set_header Host $http_host;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Forwarded-Proto $forwarded_proto;
     proxy_set_header Upgrade $http_upgrade;
     proxy_set_header Connection $connection_upgrade;
     proxy_read_timeout 300s;

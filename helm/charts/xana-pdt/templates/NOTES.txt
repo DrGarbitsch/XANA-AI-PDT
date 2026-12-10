@@ -25,5 +25,12 @@ in Secret {{ include "xana-pdt.databaseSecret" . }}. After a password change on 
 {{- end }}
 {{- if .Values.backend.config.KEYCLOAK_URL }}
 
-Sign-in is on. The backend's own API is not protected: limit network access to it.
+Sign-in is on: each operator signs in with their own session, and the API refuses requests without one.
+{{- with $r.serviceClientId }}
+Machine events and live updates use the platform's service client {{ . }}.
+{{- end }}
+{{- with $r.serviceClientOff }}
+Machine events and live updates are off until the platform has the client {{ $.Values.backend.defaultServiceClientId }}
+(Secret keycloak-client-secret-xana, key CLIENT_SECRET): {{ . }}. Or set keycloakServiceClientId and its secret.
+{{- end }}
 {{- end }}

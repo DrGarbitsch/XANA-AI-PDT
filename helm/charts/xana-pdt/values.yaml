@@ -81,6 +81,10 @@ backend:
   #   - { variable: ALERTA_API_KEY, secret: alerta, key: alerta-admin-key, namespace: $platformNamespace }
   # A variable also in `secret` is taken from there.
   secretLookups: []
+  # KEYCLOAK_SERVICE_CLIENT_ID when config doesn't set it, sign-in is on (KEYCLOAK_URL) and the backend has
+  # KEYCLOAK_SERVICE_CLIENT_SECRET: the platform's client, whose secret is in Secret keycloak-client-secret-xana.
+  # Machine events and live updates use only this identity under sign-in.
+  defaultServiceClientId: xana
 
 # The backend's identity. With create: false, name an existing ServiceAccount in the release's namespace.
 serviceAccount:

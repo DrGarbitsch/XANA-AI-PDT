@@ -36,3 +36,6 @@ data:
   {{- range $key, $value := .Values.backend.config }}
   {{ $key }}: {{ $value | toString | quote }}
   {{- end }}
+  {{- with (include "xana-pdt.resolved" . | fromJson).serviceClientId }}
+  KEYCLOAK_SERVICE_CLIENT_ID: {{ . | quote }}
+  {{- end }}

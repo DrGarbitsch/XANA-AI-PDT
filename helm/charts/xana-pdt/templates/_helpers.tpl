@@ -120,6 +120,8 @@ The backend's secrets and database credentials, resolved, as JSON:
   pending    variables a lookup would give, not read for want of a cluster
   problems   {variable: why its lookup found nothing}
   database   {source, username, password}: source "given", "lookup", "offline", or "urls" when both URLs are given
+  serviceClientId   the default service client's ID, when none is given and its secret is: else empty
+  serviceClientOff  with sign-in on and a cluster read, why there is no service client: else empty
 Stops the render for a lookup listed twice or for DB_USER or DB_PASSWORD, for only one of the two credentials,
 and, with a cluster, for no credentials found.
 */}}
@@ -190,7 +192,28 @@ and, with a cluster, for no credentials found.
 {{- end -}}
 {{- end -}}
 {{- end -}}
-{{- toJson (dict "mode" $mode "secret" $secret "lookedUp" $lookedUp "pending" $pending "problems" $problems "database" $database) -}}
+{{- /* The service client: the one given, or, with sign-in on and its secret found, backend.defaultServiceClientId
+(the platform's client xana). With sign-in off it is of no use, so a secret only a lookup gave is left out. */ -}}
+{{- $config := .Values.backend.config | default dict -}}
+{{- $signIn := $config.KEYCLOAK_URL | default "" | toString -}}
+{{- $serviceClientId := "" -}}
+{{- $serviceClientOff := "" -}}
+{{- if not $config.KEYCLOAK_SERVICE_CLIENT_ID -}}
+{{- if and $signIn (index $secret "KEYCLOAK_SERVICE_CLIENT_SECRET") -}}
+{{- $serviceClientId = .Values.backend.defaultServiceClientId | default "" | toString -}}
+{{- else if $signIn -}}
+{{- if ne $mode "offline" -}}
+{{- $serviceClientOff = index $problems "KEYCLOAK_SERVICE_CLIENT_SECRET" | default "no service client is given" -}}
+{{- end -}}
+{{- else if not (hasKey $given "KEYCLOAK_SERVICE_CLIENT_SECRET") -}}
+{{- $_ := unset $secret "KEYCLOAK_SERVICE_CLIENT_SECRET" -}}
+{{- $pending = without $pending "KEYCLOAK_SERVICE_CLIENT_SECRET" -}}
+{{- $kept := list -}}
+{{- range $lookedUp }}{{ if ne .variable "KEYCLOAK_SERVICE_CLIENT_SECRET" }}{{ $kept = append $kept . }}{{ end }}{{ end -}}
+{{- $lookedUp = $kept -}}
+{{- end -}}
+{{- end -}}
+{{- toJson (dict "mode" $mode "secret" $secret "lookedUp" $lookedUp "pending" $pending "problems" $problems "database" $database "serviceClientId" $serviceClientId "serviceClientOff" $serviceClientOff) -}}
 {{- end }}
 
 {{- /* The note a Secret carries when the platform's Secrets weren't read. */}}
