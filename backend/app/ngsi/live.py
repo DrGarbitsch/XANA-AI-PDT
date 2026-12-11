@@ -42,7 +42,7 @@ from urllib.parse import urlsplit
 import aiomqtt
 import httpx
 
-from app.auth import subscription_roles
+from app.auth import subscription_roles, token_claims
 from app.config import Settings
 from app.errors import Refused
 from app.ngsi.broker import ContextBroker
@@ -93,6 +93,12 @@ def live_topic(realm: str, instance: str) -> str:
     if not realm or any(c in realm for c in "/+#\0"):
         raise ValueError(f"The Keycloak realm {realm!r} can't name an MQTT topic level for live updates.")
     return f"notifications/{realm}/xana-explorer/{instance}"
+
+
+def _issuer_realm(token: str) -> str | None:
+    """The realm a Keycloak token is issued for: the last segment of its issuer, as the MQTT bridge reads it."""
+    issuer = token_claims(token).get("iss")
+    return issuer.rstrip("/").rsplit("/", 1)[-1] or None if isinstance(issuer, str) else None
 
 
 class Refusal(Exception):
@@ -216,6 +222,7 @@ class LiveUpdates:
         instance = uuid.uuid4().hex
         self._id = f"urn:ngsi-ld:Subscription:xana-explorer:{instance}"
         self._topic = live_topic(settings.keycloak_realm, instance)
+        self._realm = settings.keycloak_realm
         self._client_id = f"xana-explorer-{instance[:16]}"
         self._watchers: set[Watcher] = set()
         self._task: asyncio.Task[None] | None = None
@@ -299,6 +306,15 @@ class LiveUpdates:
             # next token. Only a shutdown deletes it.
             if not self._exists:
                 self._set_state(WAITING, WAITING_DETAIL)
+            return
+        issued_for = _issuer_realm(token) if token else None
+        if issued_for and issued_for != self._realm:
+            # The bridge lets a token use only its own realm's topics: say so, rather than a bare MQTT refusal.
+            self._set_state(
+                "realm_mismatch",
+                f"Degraded: the token is issued for realm {issued_for}, "
+                f"but live updates are configured for realm {self._realm}.",
+            )
             return
         if self._listener is None or self._listener.done():
             self._listener = asyncio.create_task(self._listen())
