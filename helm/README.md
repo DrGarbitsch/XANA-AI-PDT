@@ -359,7 +359,7 @@ Finished runs move to incident history after `autoArchiveAfterS` seconds without
 
 Value hints read `fusekiUrl` and `fusekiDataset`. Set `fusekiGraphBase` to `http://<Fuseki's external host>/<realm>`, as the platform names its graphs after that host.
 
-Live updates use `mqttBrokerUrl`, `mqttMgmtUrl` and, if Scorpio reaches the broker at another address, `mqttBrokerNotifyUrl`. The subscription is the service client's, which needs `Factory-Reader` and `Subscriber` on client `scorpio`, or `Factory-Admin`, as the platform's `xana` has; each operator's stream needs `Factory-Admin` or `Factory-Reader`. A page served from another address than the UI's needs `wsAllowedOrigins`.
+Live updates use `mqttBrokerUrl`, `mqttMgmtUrl` and, if Scorpio reaches the broker at another address, `mqttBrokerNotifyUrl`. The subscription is the service client's, which needs `Factory-Reader` and `Subscriber` on client `scorpio`, or `Factory-Admin`, as the platform's `xana` has; each operator's stream needs `Factory-Admin` or `Factory-Reader`. A page served from another address than the UI's needs `wsAllowedOrigins`. The topic is `notifications/<keycloakRealm>/xana-explorer/<instance>`, which the platform's MQTT bridge allows since DigitalTwin #1369.
 
 Traces go to Langfuse's own service unless `langfuseHost` names your server. Without the two Langfuse keys nothing is traced.
 
