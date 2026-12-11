@@ -506,10 +506,14 @@ class KmsService:
     def _require(self, importing: bool = False) -> None:
         if not self.enabled:
             raise conflict("KMS deployment is off in this XANA.")
+        # Signed in, but without the role: 403, as a reader's change of the data; 401 means no session.
+        status = 403 if self._claims() else None
         if importing and not self.may_import():
-            raise unauthorized(f"Only an operator with the role {' or '.join(self.import_roles())} can do this.")
+            roles = " or ".join(self.import_roles())
+            raise Refused("unauthorized", f"Only an operator with the role {roles} can do this.", status)
         if not importing and not self.may_deploy():
-            raise unauthorized(f"Only an operator with the role {self._s.kms_admin_role} can deploy packages.")
+            role = self._s.kms_admin_role
+            raise Refused("unauthorized", f"Only an operator with the role {role} can deploy packages.", status)
 
     # State
 

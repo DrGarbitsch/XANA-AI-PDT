@@ -132,7 +132,7 @@ def test_a_kms_deploy_by_an_operator_without_the_role_creates_no_job(tmp_path):
         use(client, cookies["bob"])
         assert client.get("/api/kms").json()["may_deploy"] is False
         refused = client.post("/api/kms/actions", json=body, headers=HEADER)
-        assert (refused.status_code, refused.json()["error"]["kind"]) == (401, "unauthorized")
+        assert (refused.status_code, refused.json()["error"]["kind"]) == (403, "unauthorized")
         assert "kms-admin" in refused.json()["error"]["message"]
         assert kube.jobs == []
         use(client, cookies["alice"])
