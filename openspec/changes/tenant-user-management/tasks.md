@@ -47,12 +47,24 @@ change `keycloak-xana-user-management` provides the roles and the `xana-user-adm
 - [x] 7.2 Verify on a platform deployment (k3d, only with Marcel's OK): the installer's realm user as `Tenant-Admin` creates a user with each role set, the user reads data (Factory-Reader), changes it (Factory-Admin) and deploys a KMS package (KMS deployer), and the existing test users `xana-role-admin` and `xana-role-reader` are untouched.
 - [x] 7.3 Run the linters, the backend and frontend tests and the production build, and measure the coverage of the changed code. Verify that all pass and the coverage is above 80 %.
 
-## 8. The first password on the account page
+## 8. The first password on the account page (superseded by section 9)
 
-- [x] 8.1 Add `KEYCLOAK_ACCOUNT_URL` to `backend/app/config.py` (http or https only, only with `KEYCLOAK_URL`) and `backend/.env.example`, and refuse a sign-in Keycloak answers with "Account is not fully set up" as `unauthorized` with the reason `password_change_pending` and the account page's address, leaving every other refusal as wrong credentials (design 10). Verify with `test_config.py` cases for every scenario of *The account page's address* and `test_auth.py` cases for every scenario of *Sign-in while a password change is pending*, a disabled account and a wrong password included, written first.
-- [x] 8.2 Give the account page's address in the answers of creating a user and resetting a password. Verify with route tests for *Where to set it*.
-- [x] 8.3 Show the refusal with the *Set your password* link on the sign-in screen, and the note with the link in the password dialog; carry the address in the data interface, the mock source and the recorded fixtures. Verify with component tests for *Setting one's own password first* and the changed scenarios of *Create a user* and *Disable, enable, reset and delete*, written first, and the shape tests.
-- [x] 8.4 Pass `keycloakAccountUrl` in the chart (Section 2 of `default.yaml`, the settings table, the render check of `KEYCLOAK_URL is required when KEYCLOAK_ACCOUNT_URL is set`), and `KEYCLOAK_ACCOUNT_URL` in `backend/compose.yaml`. Verify with the chart's render tests for every scenario of *The identity provider's account page in the chart* and `check_values.py`.
+Implemented with the password grant, then replaced when sign-in moved to the identity provider's page
+(`operator-sessions` decision 9).
+
+- [x] 8.1 `KEYCLOAK_ACCOUNT_URL` and the refusal `password_change_pending` (removed again in 9.1)
+- [x] 8.2 The account page's address in the answers of creating a user and resetting a password (removed again in 9.2)
+- [x] 8.3 The *Set your password* link on the sign-in screen and in the password dialog (removed again in 9.3)
+- [x] 8.4 `keycloakAccountUrl` in the chart and `KEYCLOAK_ACCOUNT_URL` in compose (removed again in 9.4)
+
+## 9. The first password at the first sign-in (design 10)
+
+- [ ] 9.1 Remove `KEYCLOAK_ACCOUNT_URL` and the refusal of a pending password change from the backend (settings, `.env.example`, compose); verify with `test_config.py` and `test_auth.py`
+- [ ] 9.2 Creating a user and resetting a password answer `{user, temporaryPassword}` without an account page; verify with route tests for *The temporary password*
+- [ ] 9.3 The password dialog says that the user sets a new password at their first sign-in, without a link; remove the account page from the data interface, the mock source and the recorded fixtures; verify with component tests for *Create a user* and *Disable, enable, reset and delete*, written first, and the shape tests
+- [ ] 9.4 Remove `keycloakAccountUrl` from the chart (the retired keys stop a render that still sets it), its render check and the READMEs; verify with `check_render.py` and `check_values.py`
+- [ ] 9.5 `frontend/e2e/backend/users.spec.js`: the new user's first sign-in on Keycloak's page sets a new password there and lands in XANA; verify locally against the compose `auth` profile where possible
+- [ ] 9.6 `openspec validate tenant-user-management --strict` passes
 
 ## Workflow follow-up
 

@@ -44,11 +44,11 @@ The UI SHALL show each user's role sets by their names, Factory-Admin, Factory-R
 - **THEN** the user's Factory-Admin is shown as partial, saying "missing: Factory-Admin on fuseki"
 
 ### Requirement: Create a user
-The UI SHALL offer *New user…* with username, first name, last name and e-mail, all required, and the three role sets to choose from, and after creating it SHALL show the temporary password once, with a way to copy it and the note that the user must first set their own password on the identity provider's account page, with a link to that page, before signing in to XANA.
+The UI SHALL offer *New user…* with username, first name, last name and e-mail, all required, and the three role sets to choose from, and after creating it SHALL show the temporary password once, with a way to copy it and the note that the user sets a new password at their first sign-in.
 
 #### Scenario: Created
 - **WHEN** the superuser creates `anna` with Factory-Reader
-- **THEN** a dialog shows `anna`'s temporary password with *Copy*, says that she sets her own password on the account page first, signing in there with the temporary one, links to that page, and the list shows `anna` with Factory-Reader and a pending password change
+- **THEN** a dialog shows `anna`'s temporary password with *Copy*, says that she sets a new password at her first sign-in, and the list shows `anna` with Factory-Reader and a pending password change
 
 #### Scenario: The password is gone after closing
 - **WHEN** the superuser closes that dialog
@@ -70,7 +70,7 @@ The UI SHALL let the superuser choose a user's role sets and save them, showing 
 - **THEN** the list shows `anna` with Factory-Admin and KMS deployer
 
 ### Requirement: Disable, enable, reset and delete
-The UI SHALL offer, per user, *Disable*/*Enable*, *Reset password…* showing the new temporary password once with the same note and link as for a new user, and *Delete…*, which asks the superuser to type the username before it deletes.
+The UI SHALL offer, per user, *Disable*/*Enable*, *Reset password…* showing the new temporary password once with the same note as for a new user, and *Delete…*, which asks the superuser to type the username before it deletes.
 
 #### Scenario: Disable
 - **WHEN** the superuser disables `anna`
@@ -82,7 +82,7 @@ The UI SHALL offer, per user, *Disable*/*Enable*, *Reset password…* showing th
 
 #### Scenario: Reset
 - **WHEN** the superuser resets `anna`'s password
-- **THEN** the new temporary password is shown once with *Copy*, and the note links to the account page where she sets her own
+- **THEN** the new temporary password is shown once with *Copy*, and the note says that she sets a new password at her next sign-in
 
 ### Requirement: Tenant superusers can't be changed here
 A tenant superuser, the signed-in one included, SHALL be listed without any control to change, disable, reset or delete, saying that the installer manages tenant superusers.

@@ -105,19 +105,15 @@ For each listed user the backend SHALL say, per role set, whether the user holds
 - **THEN** the user is deleted again, the request fails naming the role set, and the record says `failed`
 
 ### Requirement: The temporary password
-The backend SHALL generate each temporary password itself, at least 16 characters from a cryptographically secure source, and SHALL give it only once, in the answer to the request that created or reset it, together with the address of the identity provider's account page where the user sets their own. It SHALL NOT be logged, stored or recorded, and the user SHALL have to set a new password before the next sign-in.
+The backend SHALL generate each temporary password itself, at least 16 characters from a cryptographically secure source, and SHALL give it only once, in the answer to the request that created or reset it. It SHALL NOT be logged, stored or recorded, and the user SHALL have to set a new password at the next sign-in, on the identity provider's sign-in page.
 
 #### Scenario: Handed over once
 - **WHEN** a user is created
 - **THEN** the answer holds the temporary password, and no later answer, log line or record contains it
 
 #### Scenario: First sign-in
-- **WHEN** the new user signs in to XANA with the temporary password
-- **THEN** the sign-in is refused, pointing to the identity provider's account page; there, signed in with the temporary password, the identity provider asks for a new password, and with it the user signs in to XANA
-
-#### Scenario: Where to set it
-- **WHEN** a user is created or their password is reset
-- **THEN** the answer gives the account page's address, as the sign-in's refusal does
+- **WHEN** the new user signs in to XANA with the temporary password, on the identity provider's sign-in page
+- **THEN** the identity provider asks for a new password before XANA opens, and with it the user lands signed in in XANA
 
 ### Requirement: Change a user's roles
 `PUT /api/users/{id}/roles` SHALL make the user hold exactly the chosen role sets: it SHALL add the roles of chosen sets the user lacks, remove the roles of sets not chosen, and change nothing else.

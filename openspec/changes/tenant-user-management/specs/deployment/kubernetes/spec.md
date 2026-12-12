@@ -18,18 +18,3 @@ The chart SHALL pass `keycloakUserAdminClientId`, `tenantAdminRole` and `keycloa
 #### Scenario: The cluster secrets helper
 - **WHEN** `helm/envs/iff-cluster.sh` is sourced on a platform with that Secret
 - **THEN** it exports `KEYCLOAK_USER_ADMIN_CLIENT_SECRET` from it
-
-### Requirement: The identity provider's account page in the chart
-The chart SHALL pass `keycloakAccountUrl` as `KEYCLOAK_ACCOUNT_URL` when it is set, and nothing when it is empty, so that the backend derives the account page from `keycloakUrl`, which the chart already takes as browsers reach it.
-
-#### Scenario: Given
-- **WHEN** `keycloakAccountUrl` is `https://login.example.org/auth/realms/iff/account`
-- **THEN** the backend's ConfigMap holds `KEYCLOAK_ACCOUNT_URL` with that address
-
-#### Scenario: Empty by default
-- **WHEN** `keycloakAccountUrl` is empty
-- **THEN** the ConfigMap holds no `KEYCLOAK_ACCOUNT_URL`
-
-#### Scenario: Without sign-in
-- **WHEN** `keycloakAccountUrl` is set and `keycloakUrl` is empty
-- **THEN** the render stops with the backend's message "KEYCLOAK_URL is required when KEYCLOAK_ACCOUNT_URL is set"
