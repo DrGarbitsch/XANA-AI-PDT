@@ -36,8 +36,6 @@ export const NO_USER = 'There is no such user.'
 const MAX_PAGE = 100
 const RECORD_SIZE = 50
 
-/** The identity provider's account page, where a user sets their own password before the first sign-in. */
-export const MOCK_ACCOUNT_URL = 'https://keycloak.example.org/realms/iff/account'
 
 const key = ({ role, client }) => (client ? `${client}/${role}` : role)
 const label = ({ role, client }) => (client ? `${role} on ${client}` : `realm role ${role}`)
@@ -211,7 +209,7 @@ export function createUsersArea({ caller }) {
     s.users.push(user)
     note('succeeded', null, { sets })
     s.actions[0].targetId = user.id
-    return { user: view(user), temporaryPassword: temporaryPassword(), accountUrl: MOCK_ACCOUNT_URL }
+    return { user: view(user), temporaryPassword: temporaryPassword() }
   })
 
   /** A change of one user other than a tenant superuser, through the identity provider. */
@@ -246,7 +244,7 @@ export function createUsersArea({ caller }) {
     enableUser: withControls((id) => change('enable', id, (u) => { keep(u, { enabled: true }); return view(u) })),
     resetUserPassword: withControls((id) => change('reset_password', id, (u) => {
       keep(u, { passwordChangePending: true })
-      return { user: view(u), temporaryPassword: temporaryPassword(), accountUrl: MOCK_ACCOUNT_URL }
+      return { user: view(u), temporaryPassword: temporaryPassword() }
     })),
     deleteUser: withControls((id, { confirm } = {}) => change('delete', id, (u) => {
       if (confirm !== u.username) throw err('invalid', "Type the user's username to confirm the deletion.", { field: 'confirm' })

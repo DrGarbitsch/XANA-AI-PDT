@@ -631,14 +631,13 @@ export const SHAPES = {
       roleSets: [{ id: 'string', name: 'string', roles: [roleRef] }],
       users: [managedUser], total: 'number', more: 'boolean', first: 'number', max: 'number',
     },
-    // The temporary password is in this answer only; `accountUrl`: the identity provider's account page, where the
-    // user sets their own before signing in to XANA.
-    createUser: { user: managedUser, temporaryPassword: 'string', accountUrl: '?string' },
+    // The temporary password is in this answer only; the user sets a new one at their first sign-in.
+    createUser: { user: managedUser, temporaryPassword: 'string' },
     setUserRoles: managedUser,
     disableUser: managedUser,
     enableUser: managedUser,
     // A new temporary password, in this answer only; the user then has a password change pending.
-    resetUserPassword: { user: managedUser, temporaryPassword: 'string', accountUrl: '?string' },
+    resetUserPassword: { user: managedUser, temporaryPassword: 'string' },
     deleteUser: nothing,
     // The latest 50, newest first; `detail` says why there are none, such as no memory database.
     listUserActions: {

@@ -17,7 +17,6 @@ import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { users } from '../../src/data'
 import { writeControls } from '../../src/data/sources/mock/controls'
-import { MOCK_ACCOUNT_URL } from '../../src/data/sources/mock/areas'
 import { NO_DATABASE, PROVIDER_DOWN } from '../../src/data/sources/mock/usersArea'
 import { PasswordHandover } from '../../src/features/users/UserDialogs'
 import { actionText, noRightText, notConfiguredText, setsText } from '../../src/features/users/roleSets'
@@ -172,9 +171,8 @@ describe('create a user', () => {
     const done = await createAnna(user)
     const password = within(done).getByTestId('temporary-password').textContent
     expect(password).toMatch(/^[A-Za-z0-9]{20}$/)
-    expect(within(done).getByText(/anna first sets their own password on/)).toBeVisible()
-    expect(within(done).getByRole('link', { name: "the identity provider's account page" })).toHaveAttribute('href', MOCK_ACCOUNT_URL)
-    expect(within(done).getByRole('link', { name: "the identity provider's account page" })).toHaveAttribute('target', '_blank')
+    expect(within(done).getByText('anna signs in with this temporary password and sets a new password at their first sign-in.')).toBeVisible()
+    expect(within(done).queryByRole('link')).not.toBeInTheDocument()
     await user.click(within(done).getByRole('button', { name: 'Copy' }))
     expect(await within(done).findByText('Copied to the clipboard.')).toBeVisible()
     expect(await navigator.clipboard.readText()).toBe(password)
@@ -341,8 +339,8 @@ describe('change, disable, enable, reset and delete', () => {
     const password = within(done).getByTestId('temporary-password').textContent
     expect(password).toHaveLength(20)
     expect(within(done).getByRole('button', { name: 'Copy' })).toBeVisible()
-    expect(within(done).getByText(/john\.smith first sets their own password on/)).toBeVisible()
-    expect(within(done).getByRole('link', { name: "the identity provider's account page" })).toHaveAttribute('href', MOCK_ACCOUNT_URL)
+    expect(within(done).getByText('john.smith signs in with this temporary password and sets a new password at their next sign-in.')).toBeVisible()
+    expect(within(done).queryByRole('link')).not.toBeInTheDocument()
     await user.click(within(done).getByRole('button', { name: 'Close' }))
     expect(document.body.textContent).not.toContain(password)
     expect(within(await row('john.smith')).getByText('Password change pending')).toBeVisible()
@@ -360,13 +358,10 @@ describe('change, disable, enable, reset and delete', () => {
 })
 
 describe('the password handover', () => {
-  test('without a web address for the account page: says where, but links nowhere', () => {
-    for (const accountUrl of [null, 'javascript:alert(1)']) {
-      const { unmount } = render(<PasswordHandover username="anna" password="x" accountUrl={accountUrl} />)
-      expect(screen.getByText(/anna first sets their own password on the identity provider's account page/)).toBeVisible()
-      expect(screen.queryByRole('link')).not.toBeInTheDocument()
-      unmount()
-    }
+  test('says when the user sets a new password, and links nowhere', () => {
+    render(<PasswordHandover username="anna" password="x" />)
+    expect(screen.getByText('anna signs in with this temporary password and sets a new password at their first sign-in.')).toBeVisible()
+    expect(screen.queryByRole('link')).not.toBeInTheDocument()
   })
 })
 

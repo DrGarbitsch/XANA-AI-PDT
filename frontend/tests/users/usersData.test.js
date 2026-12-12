@@ -17,7 +17,7 @@ import { afterEach, vi } from 'vitest'
 import { bindArea, users } from '../../src/data'
 import * as backend from '../../src/data/sources/backend'
 import { writeControls } from '../../src/data/sources/mock/controls'
-import { MOCK_ACCOUNT_URL, NO_DATABASE, NO_RIGHT, NOT_SET_UP, PROVIDER_DOWN, READ_ONLY, ROLE_SETS, SIGN_IN_OFF } from '../../src/data/sources/mock/usersArea'
+import { NO_DATABASE, NO_RIGHT, NOT_SET_UP, PROVIDER_DOWN, READ_ONLY, ROLE_SETS, SIGN_IN_OFF } from '../../src/data/sources/mock/usersArea'
 import { resetMock, signInMock } from '../helpers'
 
 /** The mock as a tenant superuser, signed in. */
@@ -118,9 +118,10 @@ describe('mock users: role sets', () => {
 describe('mock users: lifecycle', () => {
   test('create: enabled, with a password change pending, the sets, and a temporary password only in the answer', async () => {
     asSuperuser()
-    const { user, temporaryPassword, accountUrl } = await users.createUser({ username: 'Anna', firstName: 'Anna', lastName: 'Berg', email: 'anna@example.org', roleSets: ['factory-reader'] })
+    const answer = await users.createUser({ username: 'Anna', firstName: 'Anna', lastName: 'Berg', email: 'anna@example.org', roleSets: ['factory-reader'] })
+    expect(Object.keys(answer).sort()).toEqual(['temporaryPassword', 'user'])
+    const { user, temporaryPassword } = answer
     expect(temporaryPassword).toMatch(/^[A-Za-z0-9]{20}$/)
-    expect(accountUrl).toBe(MOCK_ACCOUNT_URL)
     expect(user).toMatchObject({ username: 'anna', enabled: true, passwordChangePending: true })
     expect(sets(user)['factory-reader']).toBe('held')
     expect((await byName('anna')).id).toBe(user.id)
@@ -153,9 +154,10 @@ describe('mock users: lifecycle', () => {
     expect(disabled.enabled).toBe(false)
     expect(sets(disabled)['factory-reader']).toBe('held')
     expect((await users.enableUser('u-john.smith')).enabled).toBe(true)
-    const { user, temporaryPassword, accountUrl } = await users.resetUserPassword('u-john.smith')
+    const reset = await users.resetUserPassword('u-john.smith')
+    expect(Object.keys(reset).sort()).toEqual(['temporaryPassword', 'user'])
+    const { user, temporaryPassword } = reset
     expect(temporaryPassword).toHaveLength(20)
-    expect(accountUrl).toBe(MOCK_ACCOUNT_URL)
     expect(user).toMatchObject({ username: 'john.smith', passwordChangePending: true })
     expect((await byName('john.smith')).passwordChangePending).toBe(true)
     expect((await users.listUserActions()).actions.map((a) => a.action)).toEqual(['reset_password', 'enable', 'disable'])
@@ -277,10 +279,9 @@ describe('backend users source', () => {
   })
 
   test('changes send the request header and camelCase, and read the backend names', async () => {
-    const page = 'http://localhost:8081/realms/iff/account'
-    const calls = fake({ user: anna(), temporaryPassword: 'secret-once', accountUrl: page }, 201)
+    const calls = fake({ user: anna(), temporaryPassword: 'secret-once' }, 201)
     const created = await area.createUser({ username: 'anna', firstName: 'Anna', lastName: 'Berg', email: 'anna@example.org', roleSets: ['factory-reader'] })
-    expect(created).toEqual({ user: { ...anna(), roleSets: annaSets }, temporaryPassword: 'secret-once', accountUrl: page })
+    expect(created).toEqual({ user: { ...anna(), roleSets: annaSets }, temporaryPassword: 'secret-once' })
     expect(calls[0]).toMatchObject({ url: '/api/users', method: 'POST', body: { username: 'anna', firstName: 'Anna', lastName: 'Berg', email: 'anna@example.org', roleSets: ['factory-reader'] } })
     expect(calls[0].headers['X-XANA-Request']).toBe('1')
 
@@ -295,8 +296,7 @@ describe('backend users source', () => {
       ['POST', '/api/users/a%2Fb/enable', undefined],
     ])
     const reset = fake({ user: anna(), temporaryPassword: 'again' })
-    // Without an account page in the answer: null, so that the dialog says where without a link.
-    expect(await area.resetUserPassword('7')).toEqual({ user: { ...anna(), roleSets: annaSets }, temporaryPassword: 'again', accountUrl: null })
+    expect(await area.resetUserPassword('7')).toEqual({ user: { ...anna(), roleSets: annaSets }, temporaryPassword: 'again' })
     expect(reset[0]).toMatchObject({ method: 'POST', url: '/api/users/7/reset-password' })
     const removed = fake(null, 204)
     expect(await area.deleteUser('7', { confirm: 'anna' })).toBeUndefined()

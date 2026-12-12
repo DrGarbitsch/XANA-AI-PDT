@@ -17,7 +17,6 @@ import { useId, useRef, useState } from 'react'
 import { users } from '../../data'
 import { Button, Dialog } from '../../ui/components'
 import { copyText } from '../../ui/clipboard'
-import { isWebAddress } from '../../ui/links'
 import { heldSets, setRolesText } from './roleSets'
 
 /**
@@ -26,10 +25,10 @@ import { heldSets, setRolesText } from './roleSets'
  */
 
 /**
- * A temporary password, shown once, with Copy and the note that the user sets their own on the identity provider's
- * account page, signing in there with the temporary one, before they sign in to XANA.
+ * A temporary password, shown once, with Copy and the note that the user sets a new password at their first (after a
+ * reset: next) sign-in, which the identity provider's sign-in page asks for.
  */
-export function PasswordHandover({ username, password, accountUrl }) {
+export function PasswordHandover({ username, password, when = 'first' }) {
   const [copied, setCopied] = useState(null)
   const id = useId()
   return (
@@ -41,13 +40,7 @@ export function PasswordHandover({ username, password, accountUrl }) {
       </div>
       {copied === true && <p role="status" className="muted">Copied to the clipboard.</p>}
       {copied === false && <p role="alert" className="form-error">Could not copy: select the password and copy it by hand.</p>}
-      <p>
-        {username} first sets their own password on{' '}
-        {isWebAddress(accountUrl)
-          ? <a href={accountUrl} target="_blank" rel="noopener noreferrer">the identity provider&apos;s account page</a>
-          : "the identity provider's account page"}
-        , signing in there with this temporary password, and then signs in to XANA with the new one.
-      </p>
+      <p>{username} signs in with this temporary password and sets a new password at their {when} sign-in.</p>
       <p>It is shown only now: once this dialog is closed, nobody can read it again.</p>
     </div>
   )
@@ -110,7 +103,7 @@ export function NewUserDialog({ roleSets, onClose, onCreated }) {
       const answer = await users.createUser({
         username: values.username.trim(), firstName: values.firstName.trim(), lastName: values.lastName.trim(), email: values.email.trim(), roleSets: chosen,
       })
-      setCreated({ username: answer.user?.username ?? values.username.trim(), password: answer.temporaryPassword, accountUrl: answer.accountUrl })
+      setCreated({ username: answer.user?.username ?? values.username.trim(), password: answer.temporaryPassword })
       onCreated()
     } catch (err) {
       setError(err)
@@ -121,7 +114,7 @@ export function NewUserDialog({ roleSets, onClose, onCreated }) {
   if (created) {
     return (
       <Dialog open title="User created" onClose={onClose} footer={<Button variant="primary" onClick={onClose}>Close</Button>}>
-        <PasswordHandover username={created.username} password={created.password} accountUrl={created.accountUrl} />
+        <PasswordHandover username={created.username} password={created.password} />
       </Dialog>
     )
   }
@@ -158,7 +151,7 @@ export function NewUserDialog({ roleSets, onClose, onCreated }) {
           )
         })}
         <RoleSetChoice roleSets={roleSets} chosen={chosen} onChange={setChosen} disabled={busy} />
-        <p className="muted">XANA creates a temporary password and shows it once; the user sets their own on the identity provider&apos;s account page before signing in to XANA.</p>
+        <p className="muted">XANA creates a temporary password and shows it once; the user sets a new password at their first sign-in.</p>
         {error && <p className="form-error" role="alert">Not created: {error.message}</p>}
       </form>
     </Dialog>
@@ -220,7 +213,7 @@ export function ResetPasswordDialog({ user, onClose, onChanged }) {
     setError(null)
     try {
       const answer = await users.resetUserPassword(user.id)
-      setHandover({ password: answer.temporaryPassword, accountUrl: answer.accountUrl })
+      setHandover({ password: answer.temporaryPassword })
       onChanged()
     } catch (err) {
       setError(err)
@@ -231,7 +224,7 @@ export function ResetPasswordDialog({ user, onClose, onChanged }) {
   if (handover) {
     return (
       <Dialog open title="Password reset" onClose={onClose} footer={<Button variant="primary" onClick={onClose}>Close</Button>}>
-        <PasswordHandover username={user.username} password={handover.password} accountUrl={handover.accountUrl} />
+        <PasswordHandover username={user.username} password={handover.password} when="next" />
       </Dialog>
     )
   }
@@ -250,7 +243,7 @@ export function ResetPasswordDialog({ user, onClose, onChanged }) {
       )}
     >
       <div className="stack">
-        <p>{user.username} gets a new temporary password, the old one stops working, and their sessions end. They set their own on the identity provider&apos;s account page before they sign in again.</p>
+        <p>{user.username} gets a new temporary password, the old one stops working, and their sessions end. They set a new password at their next sign-in.</p>
         {error && <p className="form-error" role="alert">Not reset: {error.message}</p>}
       </div>
     </Dialog>

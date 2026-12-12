@@ -33,7 +33,6 @@
         }
       }
     },
-    "temporaryPassword": "TEMPORARY-PASSWORD-PLACEHOLDER",
-    "accountUrl": "http://localhost:28081/realms/iff/account"
+    "temporaryPassword": "TEMPORARY-PASSWORD-PLACEHOLDER"
   }
 }
