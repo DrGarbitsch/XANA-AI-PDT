@@ -59,12 +59,12 @@ Implemented with the password grant, then replaced when sign-in moved to the ide
 
 ## 9. The first password at the first sign-in (design 10)
 
-- [ ] 9.1 Remove `KEYCLOAK_ACCOUNT_URL` and the refusal of a pending password change from the backend (settings, `.env.example`, compose); verify with `test_config.py` and `test_auth.py`
-- [ ] 9.2 Creating a user and resetting a password answer `{user, temporaryPassword}` without an account page; verify with route tests for *The temporary password*
-- [ ] 9.3 The password dialog says that the user sets a new password at their first sign-in, without a link; remove the account page from the data interface, the mock source and the recorded fixtures; verify with component tests for *Create a user* and *Disable, enable, reset and delete*, written first, and the shape tests
-- [ ] 9.4 Remove `keycloakAccountUrl` from the chart (the retired keys stop a render that still sets it), its render check and the READMEs; verify with `check_render.py` and `check_values.py`
-- [ ] 9.5 `frontend/e2e/backend/users.spec.js`: the new user's first sign-in on Keycloak's page sets a new password there and lands in XANA; verify locally against the compose `auth` profile where possible
-- [ ] 9.6 `openspec validate tenant-user-management --strict` passes
+- [x] 9.1 Remove `KEYCLOAK_ACCOUNT_URL` and the refusal of a pending password change from the backend (settings, `.env.example`, compose); verify with `test_config.py` and `test_auth.py`
+- [x] 9.2 Creating a user and resetting a password answer `{user, temporaryPassword}` without an account page; verify with route tests for *The temporary password*
+- [x] 9.3 The password dialog says that the user sets a new password at their first sign-in, without a link; remove the account page from the data interface, the mock source and the recorded fixtures; verify with component tests for *Create a user* and *Disable, enable, reset and delete*, written first, and the shape tests
+- [x] 9.4 Remove `keycloakAccountUrl` from the chart (the retired keys stop a render that still sets it), its render check and the READMEs; verify with `check_render.py` and `check_values.py`
+- [x] 9.5 `frontend/e2e/backend/users.spec.js`: the new user's first sign-in on Keycloak's page sets a new password there and lands in XANA; verify locally against the compose `auth` profile where possible
+- [x] 9.6 `openspec validate tenant-user-management --strict` passes
 
 ## Workflow follow-up
 
