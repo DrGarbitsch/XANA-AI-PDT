@@ -189,6 +189,11 @@ Alternatives:
   lifetime.
 - [A forgotten browser keeps a session alive] → The backend ends a session after `SESSION_IDLE_TIMEOUT_S` without
   activity and `SESSION_MAX_LIFESPAN_S` after sign-in (decision 8); sign-out ends it at once, at the provider too.
+- [A screen that only watches live updates is signed out after the idle limit] → Intended (Marcel, 2026-12-12): an
+  open live stream is no activity, only its opening; otherwise a forgotten screen would never time out. The limits
+  apply to every operator of an installation, not per account: a control-room screen signs in with its own account
+  on a XANA installation of its own whose `SESSION_IDLE_TIMEOUT_S` and `SESSION_MAX_LIFESPAN_S` are set longer, or an
+  installation that only control rooms use raises them for all its operators. The upgrade notes say so.
 - [Rounds of a long run lose their token when the operator signs out] → Intended: an operator's run must not outlive
   their authority; the run shows the source as unavailable, and another operator can continue it.
 - [Header requirement breaks ad-hoc API clients] → Documented in the backend README together with how to sign in from
