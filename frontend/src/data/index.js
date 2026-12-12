@@ -84,7 +84,8 @@ export function bindArea(area, impl = {}) {
 export const CONNECTION_CHANGED = 'connectionChanged'
 /**
  *   SESSION_REFUSED: the backend refused a request or a stream because it needs a session (a 401, or a stream closed
- *   for an ended session). A 401 may also refuse a role, so the session gate checks the session before it acts.
+ *   for an ended session). A 401 may also refuse a role, so the session gate checks the session before it acts. The
+ *   listener gets `{ reason, afterS }` when a limit on the session's life ended it (`session_idle`, `session_expired`).
  */
 export const SESSION_REFUSED = 'sessionRefused'
 const eventListeners = new Map()
@@ -96,11 +97,11 @@ export function onDataEvent(event, listener) {
   return () => eventListeners.get(event).delete(listener)
 }
 
-function emitDataEvent(event) {
-  eventListeners.get(event)?.forEach((listener) => listener())
+function emitDataEvent(event, detail) {
+  eventListeners.get(event)?.forEach((listener) => listener(detail))
 }
 
-onSessionRefused(() => emitDataEvent(SESSION_REFUSED))
+onSessionRefused((details) => emitDataEvent(SESSION_REFUSED, details))
 
 /** Raises `event` after each successful call of the given operations of a bound area. */
 function emitAfter(bound, ops, event) {

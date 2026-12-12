@@ -55,9 +55,14 @@ async def config(request: Request) -> dict:
 
 @router.get("/status")
 async def status(request: Request) -> dict:
-    """The status of this browser's session; not valid without one."""
-    operator = session_of(request)
-    return operator.status() if operator else request.app.state.session.no_session()
+    """The status of this browser's session; not valid without one, saying which limit ended it, if one did. Asking
+    is no activity: the UI asks every minute, so an open tab would otherwise keep a session alive for ever."""
+    operator = session_of(request, active=False)
+    if operator is not None:
+        return operator.status()
+    sessions = request.app.state.session
+    ended_by_limit = getattr(sessions, "ended_by_limit", None)
+    return sessions.no_session(ended_by_limit(request.cookies.get(SESSION_COOKIE)) if ended_by_limit else None)
 
 
 @router.post("/connect", dependencies=[Depends(request_header)])

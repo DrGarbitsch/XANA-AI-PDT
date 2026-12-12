@@ -284,6 +284,17 @@ describe('the session cookie and the request header', () => {
     expect(heard).toHaveBeenCalledTimes(1)
   })
 
+  test('a 401 for an ended session tells whoever listens why it ended', async () => {
+    const heard = vi.fn()
+    const stop = onSessionRefused(heard)
+    fakeFetch({
+      'GET /api/agent/runs': { status: 401, body: { error: { kind: 'unauthorized', message: 'Ended.', details: { reason: 'session_idle', after_s: 28800 } } } },
+    })
+    await expect(runs.listActiveRuns()).rejects.toMatchObject({ kind: 'unauthorized' })
+    stop()
+    expect(heard).toHaveBeenCalledWith({ reason: 'session_idle', afterS: 28800 })
+  })
+
   test('a missing request header arrives as a refusal, not as an outage', async () => {
     fakeFetch({ 'POST /api/agent/run': { status: 403, body: { error: { kind: 'forbidden', message: 'A change needs the request header X-XANA-Request: 1, which the UI sends.' } } } })
     await expect(runs.startRun({ machineId: 'm', issue: 'i' })).rejects.toMatchObject({ kind: 'unauthorized', message: expect.stringContaining('X-XANA-Request') })

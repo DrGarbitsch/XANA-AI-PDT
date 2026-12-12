@@ -27,6 +27,29 @@ const MESSAGES = {
 /** The identity provider refused the correct temporary password: the user sets their own on its account page. */
 export const PASSWORD_CHANGE_PENDING = "Your account is not fully set up: set your own password on the identity provider's account page first, then sign in here with it."
 
+/** "8 hours", "1 hour", "30 minutes", "45 seconds": a session limit as operators read it. */
+function duration(seconds) {
+  for (const [unit, size] of [['hour', 3600], ['minute', 60], ['second', 1]]) {
+    if (seconds % size === 0) {
+      const count = seconds / size
+      return `${count} ${unit}${count === 1 ? '' : 's'}`
+    }
+  }
+  return `${seconds} seconds`
+}
+
+/**
+ * Why the operator has to sign in again, when the backend ended their session by one of its limits
+ * (`{ reason: 'session_idle' | 'session_expired', afterS }`); null otherwise.
+ */
+export function sessionEndedNotice(ended) {
+  const afterS = Number(ended?.afterS)
+  if (!Number.isInteger(afterS) || afterS <= 0) return null
+  if (ended.reason === 'session_idle') return `Your session ended after ${duration(afterS)} without activity. Sign in again.`
+  if (ended.reason === 'session_expired') return `Your session ended ${duration(afterS)} after you signed in. Sign in again.`
+  return null
+}
+
 /** What the sign-in screen says about a refused sign-in, and the account page to link to, if any. */
 function refusalOf(err) {
   if (err?.kind === 'unauthorized' && err.details?.reason === 'password_change_pending') {
@@ -35,7 +58,7 @@ function refusalOf(err) {
   return { text: MESSAGES[err?.kind] ?? MESSAGES.unavailable, accountUrl: null }
 }
 
-export default function SignInScreen({ provider, onSignIn }) {
+export default function SignInScreen({ provider, onSignIn, notice = null }) {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
@@ -64,6 +87,7 @@ export default function SignInScreen({ provider, onSignIn }) {
           </div>
         </div>
         {provider && <p className="muted">Sign in with {provider}</p>}
+        {notice && !error && <p className="signin__notice" role="status">{notice}</p>}
         <label className="field">
           <span className="field__label">Username</span>
           <input name="username" autoComplete="username" required value={username} onChange={(e) => setUsername(e.target.value)} />

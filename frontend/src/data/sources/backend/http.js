@@ -41,16 +41,18 @@ const sessionRefusedListeners = new Set()
 /**
  * Calls `listener` whenever the backend refuses a request or a stream because it needs a session, i.e. a 401 from a
  * route other than sign-in and its status, or a stream closed with `NO_SESSION_CLOSE`. A 401 may also refuse a role,
- * so a listener checks the session before it acts. Returns the function that stops listening.
+ * so a listener checks the session before it acts. A 401 for a session that a limit ended passes the backend's
+ * details, `{ reason: 'session_idle' | 'session_expired', afterS }`, to the listener. Returns the function that stops
+ * listening.
  */
 export function onSessionRefused(listener) {
   sessionRefusedListeners.add(listener)
   return () => sessionRefusedListeners.delete(listener)
 }
 
-/** Tells whoever listens that a request or a stream was refused for want of a session. */
-export function sessionRefused() {
-  sessionRefusedListeners.forEach((listener) => listener())
+/** Tells whoever listens that a request or a stream was refused for want of a session, and why, if the backend said. */
+export function sessionRefused(details) {
+  sessionRefusedListeners.forEach((listener) => listener(details))
 }
 
 /** Close code of a stream whose session is missing or ended. */
@@ -117,8 +119,9 @@ export async function request(area, method, path, { params, body, raw = false, t
     clearTimeout(timer)
   }
   if (!response.ok) {
-    if (response.status === 401 && !path.startsWith(SESSION_ROUTES)) sessionRefused()
-    throw await refusal(area, response)
+    const error = await refusal(area, response)
+    if (response.status === 401 && !path.startsWith(SESSION_ROUTES)) sessionRefused(error.details ? fromBackend(error.details) : undefined)
+    throw error
   }
   if (response.status === 204) return undefined
   const text = await response.text()

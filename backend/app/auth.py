@@ -58,6 +58,11 @@ MAX_SESSIONS = 200
 SESSION_COOKIE = "xana_session"
 # 256 bits.
 SESSION_ID_BYTES = 32
+# Why a session ended by itself, as the next request with its cookie is told (details.reason), and the status.
+SESSION_IDLE = "session_idle"
+SESSION_EXPIRED = "session_expired"
+# The background refresh wakes at least this long after it last looked; also for a limit already near.
+MIN_WAKE_S = 1.0
 
 SignInHook = Callable[[], Awaitable[None]]
 
@@ -126,6 +131,21 @@ def _refuse_sign_in(response: httpx.Response, account_page: str | None) -> NoRet
     raise unavailable(f"The identity provider refused the sign-in: {known}.")
 
 
+def _duration(seconds: int) -> str:
+    for unit, size in (("hour", 3600), ("minute", 60), ("second", 1)):
+        if seconds % size == 0:
+            count = seconds // size
+            return f"{count} {unit}{'' if count == 1 else 's'}"
+    return f"{seconds} seconds"  # pragma: no cover - every whole number is a whole number of seconds
+
+
+def limit_message(reason: str, after_s: int) -> str:
+    """What the operator reads when a limit has ended their session."""
+    if reason == SESSION_IDLE:
+        return f"Your session ended after {_duration(after_s)} without activity. Sign in again."
+    return f"Your session ended {_duration(after_s)} after you signed in. Sign in again."
+
+
 def _text(value: Any) -> str | None:
     return value if isinstance(value, str) else None
 
@@ -175,6 +195,8 @@ class OperatorSession:
         self._task: asyncio.Task[None] | None = None
         self._changing = asyncio.Lock()  # refresh and ending, one at a time
         self._ended = asyncio.Event()
+        # The limits on the session's life (design 8): sign-in, and the last request that counts as activity.
+        self.signed_in_at = self.last_active = store.clock()
         self._learn(tokens)
 
     def __repr__(self) -> str:
@@ -204,6 +226,21 @@ class OperatorSession:
     @property
     def valid(self) -> bool:
         return self.token() is not None
+
+    def _deadlines(self) -> tuple[float, float]:
+        """When the session reaches its idle limit, and its absolute one, on the store's clock."""
+        return self.last_active + self._store.idle_s, self.signed_in_at + self._store.max_s
+
+    def limit_reached(self) -> str | None:
+        """Which limit the session is past, the one it reached first, or None."""
+        idle_at, max_at = self._deadlines()
+        now = self._store.clock()
+        if now <= min(idle_at, max_at):
+            return None
+        return SESSION_EXPIRED if max_at <= idle_at else SESSION_IDLE
+
+    def next_limit_at(self) -> float:
+        return min(self._deadlines())
 
     def claims(self) -> dict[str, Any]:
         token = self.token()
@@ -262,6 +299,9 @@ class OperatorSession:
             "factory_id": _text(claims.get("ifric_factory_id")) or self._store.factory_id,
             "company_id": self.company_id(),
             "token_expires_in_s": max(0, round(tokens.expires_at - self._store.clock())),
+            # When the session ends without activity, and at the latest (design 8). The status is no activity.
+            "session_idle_expires_in_s": max(0, round(self._deadlines()[0] - self._store.clock())),
+            "session_expires_in_s": max(0, round(self._deadlines()[1] - self._store.clock())),
             # Whether the operator may read the factory's data: the broker refuses everyone else.
             "may_read_data": self.may_read_data(),
             "read_role": self._store.read_role(),
@@ -285,13 +325,21 @@ class OperatorSession:
             await asyncio.wait({task})
 
     async def _keep_fresh(self) -> None:
+        """Refreshes the token before it runs out, while the session is within its limits. The refresh is no
+        activity: once a limit is reached, the session ends here instead of being refreshed again."""
         failures = 0
         while (tokens := self._tokens) is not None and not self.ended:
-            await asyncio.sleep(
-                max(1.0, tokens.expires_at - self._store.clock() - REFRESH_MARGIN_S)
-                if not failures
-                else self._store.retry_s
-            )
+            now = self._store.clock()
+            due_in = tokens.expires_at - now - REFRESH_MARGIN_S
+            refresh_in = self._store.retry_s if failures else max(MIN_WAKE_S, due_in)
+            limit_in = max(MIN_WAKE_S, self.next_limit_at() - now)
+            await asyncio.sleep(min(refresh_in, limit_in))
+            if (reason := self.limit_reached()) is not None:
+                log.info("A session ended: %s.", "idle for too long" if reason == SESSION_IDLE else "its longest")
+                await self._store.expire(self, reason)
+                return
+            if limit_in < refresh_in:
+                continue  # woke for a limit that activity has moved on; the refresh isn't due yet
             if await self._refresh():
                 failures = 0
                 continue
@@ -310,6 +358,8 @@ class OperatorSession:
             except Exception as error:  # noqa: BLE001 - any failure counts towards ending the session
                 log.warning("Token refresh failed: %s.", type(error).__name__)
                 return False
+            if self.ended:
+                return True  # a limit ended it meanwhile
             if tokens is None:
                 return False
             self._tokens = tokens
@@ -338,6 +388,13 @@ class KeycloakSession:
         # Least recently used first.
         self._sessions: OrderedDict[str, OperatorSession] = OrderedDict()
         self.on_sign_in: list[SignInHook] = []
+        self.idle_s = settings.session_idle_timeout_s
+        self.max_s = settings.session_max_lifespan_s
+        # Which limit ended the latest sessions that ended by one, by identifier, so that the next request with that
+        # cookie, or the status, can say why. As many as there can be sessions.
+        self._ended_by_limit: OrderedDict[str, str] = OrderedDict()
+        # The provider calls of sessions a request found past a limit, which end after the request.
+        self._ending: set[asyncio.Task[None]] = set()
 
     @property
     def enabled(self) -> bool:
@@ -370,13 +427,18 @@ class KeycloakSession:
         """The role that may manage users, as operators read it."""
         return f"realm role {self.tenant_admin_role}"
 
-    def no_session(self) -> dict[str, Any]:
+    def no_session(self, ended: dict[str, Any] | None = None) -> dict[str, Any]:
+        """The status without a valid session; `ended` says which limit ended the session the cookie names, if one
+        did (see `ended_by_limit`)."""
         return {
             "valid": False,
             "user": None,
             "factory_id": None,
             "company_id": None,
             "token_expires_in_s": None,
+            "session_idle_expires_in_s": None,
+            "session_expires_in_s": None,
+            "ended": ended,
             "may_read_data": None,
             "read_role": self.read_role(),
             "may_write_data": None,
@@ -430,13 +492,64 @@ class KeycloakSession:
 
     # Sessions ---------------------------------------------------------------------------------------
 
-    def resolve(self, session_id: str | None) -> OperatorSession | None:
-        """The valid session with this identifier, now the most recently used one; None for any other."""
+    def resolve(self, session_id: str | None, active: bool = True) -> OperatorSession | None:
+        """The valid session with this identifier, now the most recently used one; None for any other. A session
+        past one of its limits ends here. `active`: the request counts as the operator's activity, which every
+        request that needs a session does, and the status doesn't."""
         session = self._sessions.get(session_id) if session_id else None
-        if session is None or not session.valid:
+        if session is None:
             return None
+        if (reason := session.limit_reached()) is not None:
+            self._expire_now(session, reason)
+            return None
+        if not session.valid:
+            return None
+        if active:
+            session.last_active = self.clock()
         self._sessions.move_to_end(session.id)
         return session
+
+    def ended_reason(self, session_id: str | None) -> str | None:
+        """`session_idle` or `session_expired` when a limit ended the session with this identifier, else None."""
+        return self._ended_by_limit.get(session_id) if session_id else None
+
+    def ended_by_limit(self, session_id: str | None) -> dict[str, Any] | None:
+        """Which limit ended the session with this identifier, and after how many seconds, or None."""
+        reason = self.ended_reason(session_id)
+        if reason is None:
+            return None
+        return {"reason": reason, "after_s": self.idle_s if reason == SESSION_IDLE else self.max_s}
+
+    def _remember(self, session: OperatorSession, reason: str) -> None:
+        self._ended_by_limit[session.id] = reason
+        while len(self._ended_by_limit) > MAX_SESSIONS:
+            self._ended_by_limit.popitem(last=False)
+
+    def _expire_now(self, session: OperatorSession, reason: str) -> None:
+        """Ends a session past a limit at once, as a request found it; the provider is told after the request."""
+        self._remember(session, reason)
+        if self._sessions.get(session.id) is session:
+            del self._sessions[session.id]
+        if session.ended:
+            return
+        tokens, session._tokens = session._tokens, None
+        session._ended.set()
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return  # no event loop: its refresh task, if any, sees it has ended
+        task = loop.create_task(self._after_end(session, tokens), context=contextvars.Context())
+        self._ending.add(task)
+        task.add_done_callback(self._ending.discard)
+
+    async def _after_end(self, session: OperatorSession, tokens: _Tokens | None) -> None:
+        await session._stop_refresh()
+        await self._end_at_provider(tokens)
+
+    async def expire(self, session: OperatorSession, reason: str) -> None:
+        """Ends a session past a limit as a sign-out does, at the backend and at the provider."""
+        self._remember(session, reason)
+        await self.end(session)
 
     async def connect(self, username: str, password: str, replacing: str | None = None) -> OperatorSession:
         """Signs an operator in, as a new session. `replacing` is the session this browser held, which ends, at the
@@ -475,6 +588,8 @@ class KeycloakSession:
         """At shutdown: every session ends here; the provider ends them by itself."""
         for session in list(self._sessions.values()):
             await self.end(session, at_provider=False)
+        if self._ending:
+            await asyncio.wait(set(self._ending))
 
     # The provider ---------------------------------------------------------------------------------------
 

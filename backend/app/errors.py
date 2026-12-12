@@ -44,6 +44,8 @@ class Refused(Exception):
         self.details = details
         # What the service behind answered, when it answered: 403 becomes `unauthorized`, which is 401 here.
         self.upstream_status: int | None = None
+        # A refusal for want of a session whose cookie names none: the answer clears the cookie.
+        self.clear_session_cookie = False
 
     @property
     def http_status(self) -> int:

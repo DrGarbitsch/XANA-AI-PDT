@@ -17,7 +17,7 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { onDataEvent, session as sessionApi, SESSION_REFUSED } from '../data'
 import { ErrorState, LoadingState } from '../ui/components'
-import SignInScreen from './SignInScreen'
+import SignInScreen, { sessionEndedNotice } from './SignInScreen'
 import { endSessionState } from './lastPath'
 
 export const SESSION_CHECK_MS = 60_000
@@ -34,7 +34,8 @@ export const SessionContext = createContext(null)
  * in (again) the operator is on the screen they requested.
  */
 export function SessionGate({ children, checkIntervalMs = SESSION_CHECK_MS }) {
-  const [state, setState] = useState({ phase: 'loading', authConfig: null, session: null, error: null })
+  // `ended`: why the session ended by itself, `{ reason, afterS }`, which the sign-in screen tells.
+  const [state, setState] = useState({ phase: 'loading', authConfig: null, session: null, error: null, ended: null })
   const [attempt, setAttempt] = useState(0)
   const [signOutError, setSignOutError] = useState(null)
 
@@ -46,7 +47,7 @@ export function SessionGate({ children, checkIntervalMs = SESSION_CHECK_MS }) {
         const current = await sessionApi.getSession()
         if (cancelled) return
         const signedIn = !authConfig.enabled || current.valid
-        setState({ phase: signedIn ? 'ready' : 'signin', authConfig, session: current, error: null })
+        setState({ phase: signedIn ? 'ready' : 'signin', authConfig, session: current, error: null, ended: current.ended ?? null })
       } catch (error) {
         if (!cancelled) setState({ phase: 'error', authConfig: null, session: null, error })
       }
@@ -81,7 +82,7 @@ export function SessionGate({ children, checkIntervalMs = SESSION_CHECK_MS }) {
     const id = setInterval(async () => {
       try {
         const current = await sessionApi.getSession()
-        setState((s) => ({ ...s, phase: current.valid ? s.phase : 'signin', session: current }))
+        setState((s) => ({ ...s, phase: current.valid ? s.phase : 'signin', session: current, ended: current.valid ? null : current.ended ?? null }))
       } catch {
         // A failed check is not proof of expiry; keep working and check again later.
       }
@@ -94,12 +95,14 @@ export function SessionGate({ children, checkIntervalMs = SESSION_CHECK_MS }) {
   useEffect(() => {
     if (state.phase !== 'ready' || !authEnabled) return undefined
     let active = true
-    const stop = onDataEvent(SESSION_REFUSED, async () => {
+    const stop = onDataEvent(SESSION_REFUSED, async (details) => {
       if (checking.current) return
       checking.current = true
       try {
         const current = await sessionApi.getSession()
-        if (active && !current.valid) setState((s) => ({ ...s, phase: 'signin', session: current }))
+        // The refusal cleared the cookie, so the status may no longer know why the session ended; the refusal did.
+        const ended = current.ended ?? (details?.reason ? details : null)
+        if (active && !current.valid) setState((s) => ({ ...s, phase: 'signin', session: current, ended }))
       } catch {
         // A failed check is not proof of expiry; the periodic check goes on.
       } finally {
@@ -111,14 +114,14 @@ export function SessionGate({ children, checkIntervalMs = SESSION_CHECK_MS }) {
 
   const signIn = useCallback(async (credentials) => {
     const current = await sessionApi.signIn(credentials)
-    setState((s) => ({ ...s, phase: 'ready', session: current }))
+    setState((s) => ({ ...s, phase: 'ready', session: current, ended: null }))
   }, [])
 
   const signOut = useCallback(async () => {
     setSignOutError(null)
     try {
       await sessionApi.signOut()
-      setState((s) => ({ ...s, phase: 'signin', session: null }))
+      setState((s) => ({ ...s, phase: 'signin', session: null, ended: null }))
     } catch (error) {
       setSignOutError(error) // the session may still be active, so the sign-in screen would mislead
     }
@@ -135,7 +138,7 @@ export function SessionGate({ children, checkIntervalMs = SESSION_CHECK_MS }) {
     )
   }
   if (state.phase === 'signin') {
-    return <SignInScreen provider={state.authConfig?.provider} onSignIn={signIn} />
+    return <SignInScreen provider={state.authConfig?.provider} onSignIn={signIn} notice={sessionEndedNotice(state.ended)} />
   }
 
   return (

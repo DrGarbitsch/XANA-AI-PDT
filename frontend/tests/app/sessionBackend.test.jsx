@@ -110,10 +110,11 @@ describe('a request refused for want of a session', () => {
       const path = new URL(url, 'http://ui.test').pathname
       state.calls.push({ method: init.method, path, header: init.headers?.['X-XANA-Request'], credentials: init.credentials })
       if (path === '/api/auth/config') return json({ enabled: true, provider: 'Keycloak' })
-      if (path === '/api/auth/status') return json(state.valid ? status() : NO_SESSION)
+      if (path === '/api/auth/status') return json(state.valid ? status() : { ...NO_SESSION, ...state.ended })
       if (path === '/api/auth/connect') { state.valid = true; return json(status()) }
       if (path === '/api/auth/logout') { state.valid = false; return new Response(null, { status: 204 }) }
       if (path === '/api/ngsi/contexts') return json({ error: { kind: 'unauthorized', message: 'Needs Factory-Admin on client scorpio.' } }, 401)
+      if (!state.valid && state.refusal) return json({ error: { ...NO_SESSION_ANSWER.error, details: state.refusal } }, 401)
       return state.valid ? json([]) : json(NO_SESSION_ANSWER, 401)
     }))
     return state
@@ -179,6 +180,38 @@ describe('a request refused for want of a session', () => {
     await act(async () => { await Promise.allSettled([runs.listActiveRuns(), runs.listActiveRuns(), runs.listActiveRuns()]) })
     expect(await screen.findByLabelText('Username')).toBeVisible()
     expect(statusChecks(state) - before).toBe(1)
+  })
+
+  test('a session ended without activity says so on the sign-in screen, naming the time', async () => {
+    const state = sessionBackend()
+    const user = userEvent.setup()
+    open()
+    await screen.findByText('App open at /alerts')
+    state.valid = false
+    state.refusal = { reason: 'session_idle', after_s: 28800 }
+    await user.click(screen.getByRole('button', { name: 'Load runs' }))
+    expect(await screen.findByLabelText('Username')).toBeVisible()
+    expect(screen.getByRole('status')).toHaveTextContent('Your session ended after 8 hours without activity. Sign in again.')
+  })
+
+  test('a session at its longest says so, also when only the status tells', async () => {
+    const state = sessionBackend()
+    render(<SessionGate checkIntervalMs={30}><Screen /></SessionGate>)
+    await screen.findByText('App open at /alerts')
+    state.valid = false
+    state.ended = { ended: { reason: 'session_expired', after_s: 86400 } }
+    expect(await screen.findByLabelText('Username')).toBeVisible()
+    expect(screen.getByRole('status')).toHaveTextContent('Your session ended 24 hours after you signed in. Sign in again.')
+  })
+
+  test('signing out shows no such message', async () => {
+    sessionBackend()
+    const user = userEvent.setup()
+    open()
+    await screen.findByText('App open at /alerts')
+    await user.click(screen.getByRole('button', { name: 'Sign out' }))
+    expect(await screen.findByLabelText('Username')).toBeVisible()
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
   })
 
   test('signing out ends this browser\'s session only: one sign-out, with the cookie and the header', async () => {

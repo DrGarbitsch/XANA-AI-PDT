@@ -74,6 +74,8 @@ keycloakRealm: iff                      # the platform's realm
 keycloakClientId: scorpio               # the platform's client operators sign in with
 keycloakFusekiClientId: fuseki          # the knowledge base's client; user management's role sets use its roles too
 tenantAdminRole: Tenant-Admin           # the realm role of a tenant superuser, who manages users in XANA
+sessionIdleTimeoutS: 28800              # an operator's session ends after this long without activity (the realm's 8 h)
+sessionMaxLifespanS: 86400              # and at the latest this long after sign-in (the realm's 24 h)
 gatewayKeycloakRealm: dataspace         # the dataspace's realm
 dataSharingPolicy: minimal              # minimal, adjacent or timeseries
 fusekiDataset: iff

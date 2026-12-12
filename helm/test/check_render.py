@@ -522,6 +522,13 @@ def check_auto_archive_setting(chart: str) -> None:
     assert "AUTO_ARCHIVE_AFTER_S" not in render(chart)["ConfigMap/x-backend"]["data"]  # the backend's default
 
 
+def check_session_limits(chart: str) -> None:
+    config = render(chart)["ConfigMap/x-backend"]["data"]
+    assert (config["SESSION_IDLE_TIMEOUT_S"], config["SESSION_MAX_LIFESPAN_S"]) == ("28800", "86400")  # the realm's
+    config = render(chart, "backend.config.SESSION_IDLE_TIMEOUT_S=3600")["ConfigMap/x-backend"]["data"]
+    assert config["SESSION_IDLE_TIMEOUT_S"] == "3600"
+
+
 def check_tracing_address(chart: str) -> None:
     rendered = render(
         chart,
@@ -687,6 +694,7 @@ CHECKS = (
     check_user_management,
     check_account_page,
     check_auto_archive_setting,
+    check_session_limits,
     check_tracing_address,
     check_database_ca,
     check_frontend_nginx_config,

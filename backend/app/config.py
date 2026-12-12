@@ -79,6 +79,10 @@ class Settings(BaseSettings):
     # The identity provider's account page as browsers reach it, where a new user sets their own password; by default
     # derived from keycloak_url, which may be an address only the backend reaches (see `account_page`).
     keycloak_account_url: str | None = None
+    # How long an operator's session lasts without activity, and at most, in seconds: the platform realm's SSO session
+    # limits, which don't reach XANA's sessions by themselves (offline refresh tokens, refreshed in the background).
+    session_idle_timeout_s: int = Field(28800, gt=0)
+    session_max_lifespan_s: int = Field(86400, gt=0)
 
     callback_base_url: str | None = None
     event_webhook_secret: SecretStr | None = None
@@ -256,6 +260,12 @@ class Settings(BaseSettings):
             raise ValueError("KEYCLOAK_URL is required when KEYCLOAK_USER_ADMIN_CLIENT_ID is set")
         if self.keycloak_account_url and not self.keycloak_url:
             raise ValueError("KEYCLOAK_URL is required when KEYCLOAK_ACCOUNT_URL is set")
+        return self
+
+    @model_validator(mode="after")
+    def _session_limits_fit(self) -> Settings:
+        if self.session_idle_timeout_s > self.session_max_lifespan_s:
+            raise ValueError("SESSION_IDLE_TIMEOUT_S must not be greater than SESSION_MAX_LIFESPAN_S")
         return self
 
     @property

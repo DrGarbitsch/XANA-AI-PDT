@@ -203,6 +203,8 @@ Every key is in `environment/default.yaml`, in its section. Each setting becomes
 | `keycloakUserAdminClientId` | `KEYCLOAK_USER_ADMIN_CLIENT_ID` | empty: user management off; passed only with `keycloakUrl` set. On the platform: `xana-user-admin` |
 | `tenantAdminRole` | `TENANT_ADMIN_ROLE` | `Tenant-Admin`, a realm role |
 | `keycloakFusekiClientId` | `KEYCLOAK_FUSEKI_CLIENT_ID` | `fuseki` |
+| `sessionIdleTimeoutS` | `SESSION_IDLE_TIMEOUT_S` | `28800` (8 hours), positive, not above `sessionMaxLifespanS` |
+| `sessionMaxLifespanS` | `SESSION_MAX_LIFESPAN_S` | `86400` (24 hours), positive |
 | `ngsiUrl` | `NGSI_URL` | `http://scorpio-all-in-one-runner.iff.svc.cluster.local:9090` |
 | `ngsiTenant` | `NGSI_TENANT` | |
 | `ngsiContextUrl` | `NGSI_CONTEXT_URL` | |
@@ -321,6 +323,8 @@ The frontend's nginx configuration is in a ConfigMap, mounted over the image's t
 Sign-in uses `keycloakUrl`, Keycloak's external address with `/auth` if it has it, for example `https://keycloak.example.org/auth`. Tokens must match the issuer that Scorpio checks, so don't use the in-cluster address. The platform's `scorpio` client in realm `iff` is used by default.
 
 Each operator signs in with a session of their own, held in the backend's memory and named by an HttpOnly cookie in their browser; signing out ends only theirs. With sign-in on, every route under `/api` needs a session, and every change the header `X-XANA-Request: 1`, which the UI sends. The cookie is marked Secure when the browser reached the UI over HTTPS: the UI's nginx passes on the Ingress's `X-Forwarded-Proto`, so keep TLS at the Ingress (`ingressTlsSecret`). Sessions don't survive a restart of the backend, so an upgrade signs everyone out once, and the UI shows the sign-in screen. The chart runs one backend replica; sessions are not shared between processes. A script signs in as described in [Sign-in](../backend/README.md#sign-in).
+
+A session ends after `sessionIdleTimeoutS` without activity (default 8 hours) and `sessionMaxLifespanS` after sign-in (default 24 hours), the platform realm's SSO session limits. XANA enforces them itself, since operators' refresh tokens from `scorpio` are offline tokens, which those limits don't reach, and the backend keeps sessions fresh in the background. The UI's periodic session check is no activity, so a forgotten open tab still times out; the sign-in screen then says why. Both must be positive and idle not above the maximum, or the backend doesn't start.
 
 Machine events and live updates use only the service client under sign-in, never an operator's token. The platform creates one, the confidential client `xana` (DigitalTwin, `keycloak-xana-user-management`), whose secret is in Secret `keycloak-client-secret-xana` (key `CLIENT_SECRET`) in `platformNamespace`. The default environment reads it there when deploying, and with `keycloakUrl` set and `keycloakServiceClientId` empty, the backend gets `KEYCLOAK_SERVICE_CLIENT_ID=xana`. When the Secret isn't found, the deploy goes on without a service client, and `NOTES` says that machine events and live updates are off until the platform has the client. Another client, with `keycloakServiceClientId` and `KEYCLOAK_SERVICE_CLIENT_SECRET` from the shell or the environment file, wins. `helmfile template` without a cluster renders with no service client set. With sign-in off a service client is of no use, and a secret found is left out.
 

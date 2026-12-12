@@ -39,6 +39,9 @@ backend:
     LOG_LEVEL: INFO
     KEYCLOAK_REALM: iff
     KEYCLOAK_CLIENT_ID: scorpio
+    # An operator's session ends after this long without activity, and at the latest this long after sign-in.
+    SESSION_IDLE_TIMEOUT_S: "28800"
+    SESSION_MAX_LIFESPAN_S: "86400"
     NGSI_URL: http://scorpio-all-in-one-runner.iff.svc.cluster.local:9090
     PGREST_URL: http://pgrest.iff.svc.cluster.local:3000
     GATEWAY_KEYCLOAK_REALM: dataspace

@@ -16,7 +16,8 @@
 """The requesting operator: one dependency for every route under `/api` and both WebSockets.
 
 `require_operator` resolves the session cookie to the operator's session, refuses a request without a valid one
-with 401 when sign-in is on, refuses a change without the UI's request header with 403, and makes the operator
+with 401 when sign-in is on (clearing a cookie that names no valid session, and saying which limit ended it, if one
+did), refuses a change without the UI's request header with 403, and makes the operator
 the current one for the rest of the request, so that every call it makes to the platform carries their token.
 A route that needs to know who asks declares `operator: Operator`: an `OperatorSession` (subject, username,
 `realm_roles()`, `client_roles()`, `token()`), or None with sign-in off. See the backend README, "Sign-in".
@@ -30,8 +31,8 @@ from fastapi import Depends, WebSocketException
 from starlette.requests import HTTPConnection, Request
 from starlette.responses import Response
 
-from app.auth import SESSION_COOKIE, KeycloakSession, OperatorSession, _current, set_current_operator
-from app.errors import forbidden, unauthorized
+from app.auth import SESSION_COOKIE, KeycloakSession, OperatorSession, _current, limit_message, set_current_operator
+from app.errors import Refused, forbidden, unauthorized
 
 REQUEST_HEADER = "X-XANA-Request"
 SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
@@ -50,11 +51,26 @@ def sign_in_on(connection: HTTPConnection) -> bool:
     return bool(sessions is not None and getattr(sessions, "enabled", False))
 
 
-def session_of(connection: HTTPConnection) -> OperatorSession | None:
-    """The valid session the request's cookie names, or None. Refuses nothing."""
+def session_of(connection: HTTPConnection, active: bool = True) -> OperatorSession | None:
+    """The valid session the request's cookie names, or None. Refuses nothing. `active`: the request counts as the
+    operator's activity for the session's idle limit; only the status doesn't."""
     sessions = _sessions(connection)
     resolve = getattr(sessions, "resolve", None)
-    return resolve(connection.cookies.get(SESSION_COOKIE)) if resolve else None
+    return resolve(connection.cookies.get(SESSION_COOKIE), active=active) if resolve else None
+
+
+def no_session(connection: HTTPConnection) -> Refused:
+    """The refusal of a request without a valid session: why, when a limit ended the cookie's session, and an order
+    to clear a cookie that names no valid session (see `app.api.errors`)."""
+    cookie = connection.cookies.get(SESSION_COOKIE)
+    sessions = _sessions(connection)
+    ended = sessions.ended_by_limit(cookie) if cookie and hasattr(sessions, "ended_by_limit") else None
+    if ended:
+        refused = unauthorized(limit_message(ended["reason"], ended["after_s"]), details=ended)
+    else:
+        refused = unauthorized(NO_SESSION)
+    refused.clear_session_cookie = bool(cookie)
+    return refused
 
 
 def check_request_header(connection: HTTPConnection) -> None:
@@ -75,7 +91,7 @@ async def require_operator(connection: HTTPConnection) -> OperatorSession | None
     if operator is None:
         if connection.scope["type"] == "websocket":
             raise WebSocketException(NO_SESSION_CODE, NO_SESSION)
-        raise unauthorized(NO_SESSION)
+        raise no_session(connection)
     check_request_header(connection)
     set_current_operator(operator)
     return operator

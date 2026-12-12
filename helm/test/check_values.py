@@ -44,6 +44,7 @@ SETTINGS = {
     "keycloakServiceClientId": "KEYCLOAK_SERVICE_CLIENT_ID", "callbackBaseUrl": "CALLBACK_BASE_URL",
     "keycloakUserAdminClientId": "KEYCLOAK_USER_ADMIN_CLIENT_ID", "tenantAdminRole": "TENANT_ADMIN_ROLE",
     "keycloakFusekiClientId": "KEYCLOAK_FUSEKI_CLIENT_ID",
+    "sessionIdleTimeoutS": "SESSION_IDLE_TIMEOUT_S", "sessionMaxLifespanS": "SESSION_MAX_LIFESPAN_S",
     "machineWatchType": "MACHINE_WATCH_TYPE", "machineWatchAttributes": "MACHINE_WATCH_ATTRIBUTES",
     "gatewayUrl": "GATEWAY_URL", "gatewayKeycloakUrl": "GATEWAY_KEYCLOAK_URL",
     "gatewayKeycloakRealm": "GATEWAY_KEYCLOAK_REALM", "gatewayClientId": "GATEWAY_CLIENT_ID",
