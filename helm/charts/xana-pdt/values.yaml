@@ -39,6 +39,8 @@ backend:
     LOG_LEVEL: INFO
     KEYCLOAK_REALM: iff
     KEYCLOAK_CLIENT_ID: scorpio
+    # The client operators sign in through, with sign-in on; its secret is KEYCLOAK_OPERATOR_CLIENT_SECRET.
+    KEYCLOAK_OPERATOR_CLIENT_ID: xana-operator
     # An operator's session ends after this long without activity, and at the latest this long after sign-in.
     SESSION_IDLE_TIMEOUT_S: "28800"
     SESSION_MAX_LIFESPAN_S: "86400"

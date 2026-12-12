@@ -40,7 +40,9 @@ SETTINGS = {
     "openaiBaseUrl": "OPENAI_BASE_URL", "langfuseHost": "LANGFUSE_HOST",
     "decisionConfidenceThreshold": "DECISION_CONFIDENCE_THRESHOLD", "maxConcurrentRounds": "MAX_CONCURRENT_ROUNDS",
     "autoArchiveAfterS": "AUTO_ARCHIVE_AFTER_S", "keycloakUrl": "KEYCLOAK_URL", "keycloakRealm": "KEYCLOAK_REALM",
-    "keycloakClientId": "KEYCLOAK_CLIENT_ID", "keycloakAccountUrl": "KEYCLOAK_ACCOUNT_URL", "factoryId": "FACTORY_ID",
+    "keycloakClientId": "KEYCLOAK_CLIENT_ID", "factoryId": "FACTORY_ID",
+    "keycloakOperatorClientId": "KEYCLOAK_OPERATOR_CLIENT_ID", "publicUrl": "PUBLIC_URL",
+    "keycloakPublicUrl": "KEYCLOAK_PUBLIC_URL",
     "keycloakServiceClientId": "KEYCLOAK_SERVICE_CLIENT_ID", "callbackBaseUrl": "CALLBACK_BASE_URL",
     "keycloakUserAdminClientId": "KEYCLOAK_USER_ADMIN_CLIENT_ID", "tenantAdminRole": "TENANT_ADMIN_ROLE",
     "keycloakFusekiClientId": "KEYCLOAK_FUSEKI_CLIENT_ID",
@@ -67,6 +69,7 @@ SECRETS = {
     "langfusePublicKey": "LANGFUSE_PUBLIC_KEY", "langfuseSecretKey": "LANGFUSE_SECRET_KEY",
     "keycloakServiceClientSecret": "KEYCLOAK_SERVICE_CLIENT_SECRET", "eventWebhookSecret": "EVENT_WEBHOOK_SECRET",
     "keycloakUserAdminClientSecret": "KEYCLOAK_USER_ADMIN_CLIENT_SECRET",
+    "keycloakOperatorClientSecret": "KEYCLOAK_OPERATOR_CLIENT_SECRET",
     "gatewayClientSecret": "GATEWAY_CLIENT_SECRET", "settingsEncryptionKey": "SETTINGS_ENCRYPTION_KEY",
     "alertaApiKey": "ALERTA_API_KEY", "timescaleDbUrl": "TIMESCALE_DB_URL", "postgresMemoryUrl": "POSTGRES_MEMORY_URL",
 }
@@ -84,7 +87,7 @@ PLATFORM = {
 # The sections of default.yaml, as the design lists them.
 SECTION_HEADERS = ("# 1. FILLED IN FOR YOU", "# 2. FILL IN FOR YOUR CLUSTER", "# 3. SECRETS")
 SECTION_2 = {
-    "ingressHost", "ingressClassName", "ingressTlsSecret", "keycloakUrl", "keycloakAccountUrl", "factoryId",
+    "ingressHost", "ingressClassName", "ingressTlsSecret", "keycloakUrl", "publicUrl", "keycloakPublicUrl", "factoryId",
     "keycloakServiceClientId",
     "keycloakUserAdminClientId",
     "llmProvider", "llmModel", "llmProviderName", "ollamaUrl", "openaiBaseUrl", "gatewayUrl", "gatewayKeycloakUrl",
@@ -183,7 +186,10 @@ def check_each_setting_reaches_its_variable(helm_dir: Path) -> None:
     # marked settings need come from the shell.
     marks = {key: f"mark{n}" for n, key in enumerate(SETTINGS)}
     marks["alertaUrl"] = "http://mark/api"
+    marks["publicUrl"] = "http://mark-xana"
+    marks["keycloakPublicUrl"] = "http://mark-keycloak"
     needed = {"KEYCLOAK_SERVICE_CLIENT_SECRET": "x", "KEYCLOAK_USER_ADMIN_CLIENT_SECRET": "x",
+              "KEYCLOAK_OPERATOR_CLIENT_SECRET": "x",
               "EVENT_WEBHOOK_SECRET": "x", "OPENAI_API_KEY": "x",
               "ANTHROPIC_API_KEY": "x", "SETTINGS_ENCRYPTION_KEY": "r8kO0dYd9Oq6K3WkLz8m2N1pQ4sT7vX0yB5cE8fH2jA="}
     rendered = documents(helmfile(helm_dir, "default", values=marks, env=needed))
@@ -478,7 +484,8 @@ def check_secrets_in_the_namespace(helm_dir: Path) -> None:
     print("each environment names only its own Secrets and the configured ones: checked")
 
 
-RETIRED_KEYS = {"ingressClass": "ingressClassName", "existingSecret": "secretLookups", "extraConfig": "its own key"}
+RETIRED_KEYS = {"ingressClass": "ingressClassName", "existingSecret": "secretLookups", "extraConfig": "its own key",
+                "keycloakAccountUrl": "first sign-in"}
 
 
 def check_retired_keys_stop(helm_dir: Path) -> None:

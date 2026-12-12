@@ -21,7 +21,6 @@
 //   KEYCLOAK_URL=http://keycloak:8080 KEYCLOAK_SERVICE_CLIENT_ID=xana-events \
 //   KEYCLOAK_SERVICE_CLIENT_SECRET=local-development-only-secret KEYCLOAK_USER_ADMIN_CLIENT_ID=xana-user-admin \
 //   KEYCLOAK_USER_ADMIN_CLIENT_SECRET=local-development-only-user-admin-secret LLM_PROVIDER=scripted \
-//   KEYCLOAK_ACCOUNT_URL=http://localhost:8081/realms/iff/account \
 //   docker compose -f backend/compose.yaml --profile auth --profile live up --build
 //   node scripts/record-users-fixtures.mjs                 # BACKEND_URL, default http://localhost:8000
 //
@@ -31,6 +30,7 @@
 // It creates the user `recorded-<time>` and deletes it again. A temporary password is never written: the fixtures
 // hold a placeholder instead, and so does no fixture hold the session cookie.
 import { writeFileSync } from 'node:fs'
+import { signIn } from './sign-in.mjs'
 
 const BACKEND = (process.env.BACKEND_URL || 'http://localhost:8000').replace(/\/$/, '')
 const OUT = new URL('../tests/data/backend-fixtures/', import.meta.url).pathname
@@ -69,8 +69,7 @@ function record(op, answer) {
   return answer.body
 }
 
-const signedIn = await call('POST', '/api/auth/connect', USER)
-if (signedIn.status !== 200) throw new Error(`sign-in: HTTP ${signedIn.status} ${JSON.stringify(signedIn.body)}`)
+cookie = await signIn(BACKEND, USER)
 try {
   if (process.env.RECORD_USERS_OFF) {
     record('users.listUsers.notConfigured', await call('GET', '/api/users'))

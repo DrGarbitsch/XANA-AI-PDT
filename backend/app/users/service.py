@@ -237,7 +237,6 @@ class UserManagement:
         return {
             "user": self._view(user, held, False),
             "temporaryPassword": password,
-            "accountUrl": self._s.account_page,
         }
 
     async def set_roles(self, act: Act, user_id: str, body: Any, caller_id: str | None) -> dict[str, Any]:
@@ -292,7 +291,6 @@ class UserManagement:
         return {
             "user": self._view(user, target.held, False),
             "temporaryPassword": password,
-            "accountUrl": self._s.account_page,
         }
 
     async def delete(self, act: Act, user_id: str, body: Any, caller_id: str | None) -> None:

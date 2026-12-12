@@ -21,6 +21,7 @@
 // service client (KEYCLOAK_SERVICE_CLIENT_ID=xana-events) and XANA_E2E_BROKER_URL, the context broker's own address.
 import { expect, test } from '@playwright/test'
 import { execSync } from 'node:child_process'
+import { signIn, signOut } from './keycloak'
 
 test.skip(!process.env.XANA_E2E_SIGNIN, 'Set XANA_E2E_SIGNIN=1 with a backend that has sign-in on')
 test.describe.configure({ mode: 'serial' })
@@ -38,20 +39,6 @@ const entityPath = (id) => `/api/ngsi/entities/${encodeURIComponent(id)}`
 async function browserFor(browser, baseURL) {
   const context = await browser.newContext({ baseURL })
   return { context, page: await context.newPage() }
-}
-
-async function signIn(page, who, path = '/system') {
-  await page.goto(path)
-  await page.getByLabel('Username').fill(who.username)
-  await page.getByLabel('Password').fill(who.password)
-  await page.getByRole('button', { name: 'Sign in' }).click()
-  await expect(page.getByRole('button', { name: /account and factory details/ })).toBeVisible()
-}
-
-async function signOut(page) {
-  await page.getByRole('button', { name: /account and factory details/ }).click()
-  await page.getByRole('button', { name: 'Sign out' }).click()
-  await expect(page.getByRole('button', { name: 'Sign in' })).toBeVisible()
 }
 
 async function createEntity(request, attributes) {
@@ -183,8 +170,7 @@ test('a backend restart sends both browsers to sign-in, and each returns to its 
     }
     expect((await admin.context.request.get('/api/agent/runs')).status()).toBe(401)
 
-    await admin.page.getByLabel('Username').fill(ADMIN.username)
-    await admin.page.getByLabel('Password').fill(ADMIN.password)
+    // Keycloak's session outlived the backend's: no password asked, straight back to the screen.
     await admin.page.getByRole('button', { name: 'Sign in' }).click()
     await expect(admin.page.getByRole('heading', { name: 'Alerts', level: 1 })).toBeVisible()
     expect(new URL(admin.page.url()).pathname).toBe('/alerts')

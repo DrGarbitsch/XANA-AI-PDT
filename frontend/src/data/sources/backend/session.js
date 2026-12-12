@@ -21,11 +21,13 @@
  * loaded, `getAuthConfig` says so with `backendUnreachable`: the app opens, each area shows its
  * own state, and the session gate checks again until the backend answers. Once the backend has
  * answered, a failed read stays a failure, as it is no proof that sign-in is off or has expired.
+ *
+ * Signing in is a navigation, not a request: to the backend's `/api/auth/login`, which sends the browser on to the
+ * identity provider's page (the authorization code flow with PKCE) and takes it back to `returnTo`.
  */
-import { request } from './http'
+import { basePath, request } from './http'
 
 const PROVIDER = 'Keycloak'
-const PASSWORD_CHANGE_PENDING = 'password_change_pending'
 const NO_SESSION = { valid: false, user: null, factoryId: null, companyId: null, tokenExpiresInS: null }
 
 let backendAnswered = false
@@ -49,17 +51,14 @@ export const session = {
       throw error
     }
   },
-  signIn: async ({ username, password } = {}) => {
-    try {
-      return await request('session', 'POST', '/api/auth/connect', { body: { username, password } })
-    } catch (error) {
-      // A pending password change: the account page where the user sets it, in the interface's names.
-      if (error?.details?.reason === PASSWORD_CHANGE_PENDING) {
-        error.details = { reason: PASSWORD_CHANGE_PENDING, accountUrl: error.details.account_url ?? null }
-      }
-      throw error
-    }
+  signIn: async ({ returnTo = '/' } = {}) => ({
+    redirect: `${basePath()}/api/auth/login?${new URLSearchParams({ return_to: returnTo })}`,
+    session: null,
+  }),
+  // The identity provider's end-session page, where the browser goes next; none with sign-in off.
+  signOut: async () => {
+    const answer = await request('session', 'POST', '/api/auth/logout')
+    return { endSessionUrl: answer?.endSessionUrl ?? null }
   },
-  signOut: () => request('session', 'POST', '/api/auth/logout'),
   getFactory: () => request('session', 'GET', '/api/ifric/factory'),
 }

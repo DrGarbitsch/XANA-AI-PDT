@@ -71,7 +71,8 @@ timescaleEntityTable: entities
 
 # Realms, clients and the data model.
 keycloakRealm: iff                      # the platform's realm
-keycloakClientId: scorpio               # the platform's client operators sign in with
+keycloakClientId: scorpio               # the platform's client whose roles the broker checks (Factory-Admin, -Reader)
+keycloakOperatorClientId: xana-operator # the client operators sign in through, on Keycloak's page (DigitalTwin creates it)
 keycloakFusekiClientId: fuseki          # the knowledge base's client; user management's role sets use its roles too
 tenantAdminRole: Tenant-Admin           # the realm role of a tenant superuser, who manages users in XANA
 sessionIdleTimeoutS: 28800              # an operator's session ends after this long without activity (the realm's 8 h)
@@ -124,11 +125,16 @@ ingressTlsSecret: ""
 #   If empty: sign-in is off, and anyone who reaches the UI can use it.
 keycloakUrl: ""
 
-# The realm's account page as browsers reach it, where a new user sets their own password before the first sign-in
-# to XANA; XANA links to it. Needs keycloakUrl.
-#   Example:  https://login.example.org/auth/realms/iff/account
-#   If empty: keycloakUrl/realms/keycloakRealm/account, which browsers reach as keycloakUrl says.
-keycloakAccountUrl: ""
+# XANA as browsers reach it: Keycloak sends operators back to publicUrl/api/auth/callback after the sign-in and to
+# publicUrl/ after the sign-out, so the client keycloakOperatorClientId must accept both. Used with keycloakUrl.
+#   Example:  https://xana.example.org
+#   If empty: https://ingressHost with ingressTlsSecret, else http://ingressHost; with neither, the render stops.
+publicUrl: ""
+
+# Keycloak as browsers reach it, when the backend reaches it under another address than keycloakUrl.
+#   Example:  https://login.example.org/auth
+#   If empty: keycloakUrl, the usual case.
+keycloakPublicUrl: ""
 
 # The factory this XANA serves, in the IFRIC registry.
 #   Example:  urn:ifric:factory:plant-1
@@ -256,6 +262,14 @@ keycloakServiceClientSecret: ""
 #             only with keycloakUserAdminClientId and keycloakUrl set.
 keycloakUserAdminClientSecret: ""
 
+# KEYCLOAK_OPERATOR_CLIENT_SECRET
+#   For:      the client operators sign in through (keycloakOperatorClientId), confidential.
+#   Required: with keycloakUrl.
+#   Get:      that client's Credentials tab in Keycloak.
+#   Read:     else from key CLIENT_SECRET of Secret keycloak-client-secret-xana-operator in platformNamespace,
+#             only with keycloakUrl set.
+keycloakOperatorClientSecret: ""
+
 # SETTINGS_ENCRYPTION_KEY
 #   For:      encrypting the dataspace client secret that operators enter, in the database. Keep it: a new
 #             key makes the stored secret unreadable.
@@ -330,6 +344,8 @@ secretLookups:
   - { variable: KEYCLOAK_SERVICE_CLIENT_SECRET, secret: keycloak-client-secret-xana, key: CLIENT_SECRET, namespace: $platformNamespace }
   # The platform's user management client xana-user-admin; read only with keycloakUserAdminClientId and keycloakUrl:
   - { variable: KEYCLOAK_USER_ADMIN_CLIENT_SECRET, secret: keycloak-client-secret-xana-user-admin, key: CLIENT_SECRET, namespace: $platformNamespace }
+  # The platform's operator client xana-operator, which operators sign in through; read only with keycloakUrl:
+  - { variable: KEYCLOAK_OPERATOR_CLIENT_SECRET, secret: keycloak-client-secret-xana-operator, key: CLIENT_SECRET, namespace: $platformNamespace }
   # XANA's own Secret, xana-pdt-credentials, in namespace (xana-pdt). Create it there (see README.md):
   - { variable: EVENT_WEBHOOK_SECRET, secret: xana-pdt-credentials, key: EVENT_WEBHOOK_SECRET, namespace: $namespace }
   - { variable: SETTINGS_ENCRYPTION_KEY, secret: xana-pdt-credentials, key: SETTINGS_ENCRYPTION_KEY, namespace: $namespace }

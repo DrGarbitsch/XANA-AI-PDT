@@ -914,9 +914,11 @@ def signed_in_app(realm=None, retry_s=None, **settings):
 
 
 def sign_in(client, name):
+    from tests.session_support import api_sign_in
+
     client.cookies.clear()
-    answer = client.post("/api/auth/connect", json={"username": name, "password": f"{name}-pw"}, headers=HEADER)
-    assert answer.status_code == 200
+    answer = api_sign_in(client, name)
+    assert answer.status_code == 302 and "signin_error" not in answer.headers["location"]
     return answer.cookies["xana_session"]
 
 
@@ -934,7 +936,7 @@ def test_sign_in_and_out_neither_start_nor_stop_live_updates(monkeypatch):
         assert calls == ["start"]  # at startup, for the service identity
         sign_in(client, "alice")
         sign_in(client, "bob")
-        assert client.post("/api/auth/logout", headers=HEADER).status_code == 204
+        assert client.post("/api/auth/logout", headers=HEADER).status_code == 200
         assert calls == ["start"]
     assert calls == ["start", "stop"]  # at shutdown
 
@@ -982,7 +984,7 @@ def test_a_sign_out_closes_only_that_operators_stream():
                 assert _next_change(bobs)["entity_id"] == "urn:a"
                 client.cookies.clear()
                 client.cookies.set("xana_session", alice)
-                assert client.post("/api/auth/logout", headers=HEADER).status_code == 204
+                assert client.post("/api/auth/logout", headers=HEADER).status_code == 200
                 with pytest.raises(WebSocketDisconnect) as closed:
                     _next_change(alices)
                 assert closed.value.code == ngsi.SESSION_ENDED_CODE

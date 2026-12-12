@@ -305,11 +305,11 @@ async def test_without_a_service_client_under_sign_in_machine_events_are_off_and
 
 async def test_two_operators_asking_within_the_cache_time_each_see_their_own_access():
     from tests.session_support import ADMIN as ADMIN_CLAIMS
-    from tests.session_support import NOBODY, Realm, store
+    from tests.session_support import NOBODY, Realm, sign_in, store
 
     sessions = store(Realm(alice=ADMIN_CLAIMS, carol=NOBODY))
-    alice = await sessions.connect("alice", "alice-pw")
-    carol = await sessions.connect("carol", "carol-pw")
+    alice = await sign_in(sessions, "alice")
+    carol = await sign_in(sessions, "carol")
     broker = Broker()
     s = make_settings(ngsi_url="http://scorpio:9090", keycloak_url="http://keycloak", health_cache_s=60)
     checks = HealthService(

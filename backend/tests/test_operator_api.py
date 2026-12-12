@@ -26,10 +26,15 @@ from app.api.operator import NO_HEADER, NO_SESSION
 from app.auth import KeycloakSession
 from app.main import create_app
 from tests.conftest import make_settings
-from tests.session_support import HEADER, URL, Realm
+from tests.session_support import HEADER, URL, Realm, api_sign_in
 
 COOKIE = "xana_session"
-OPEN = {("GET", "/api/auth/config"), ("GET", "/api/auth/status"), ("POST", "/api/auth/connect")}
+OPEN = {
+    ("GET", "/api/auth/config"),
+    ("GET", "/api/auth/status"),
+    ("GET", "/api/auth/login"),
+    ("GET", "/api/auth/callback"),
+}
 
 
 def make_app(realm=None, **settings):
@@ -39,10 +44,8 @@ def make_app(realm=None, **settings):
 
 def sign_in(client, name, **headers):
     client.cookies.clear()
-    answer = client.post(
-        "/api/auth/connect", json={"username": name, "password": f"{name}-pw"}, headers=HEADER | headers
-    )
-    assert answer.status_code == 200, answer.text
+    answer = api_sign_in(client, name, headers=headers or None)
+    assert answer.status_code == 302 and "signin_error" not in answer.headers["location"], answer.headers
     return answer
 
 
@@ -76,7 +79,8 @@ def test_sign_in_over_plain_http_sets_an_httponly_strict_cookie_without_secure()
         assert session is not None and session.username == "alice"
         assert value != session.token() and session.token() not in answer.headers["set-cookie"]
         assert "alice" not in value and "Factory" not in value
-        assert answer.json()["user"]["username"] == "alice"
+        assert answer.headers["location"] == "/"
+        assert client.get("/api/auth/status").json()["user"]["username"] == "alice"
 
 
 def test_sign_in_through_the_uis_proxy_over_https_sets_a_secure_cookie():
@@ -86,17 +90,18 @@ def test_sign_in_through_the_uis_proxy_over_https_sets_a_secure_cookie():
         assert attributes["samesite"].lower() == "strict"
 
 
-def test_wrong_credentials_set_no_cookie():
+def test_a_failed_sign_in_sets_no_session_cookie():
     with TestClient(make_app()) as client:
-        answer = client.post("/api/auth/connect", json={"username": "alice", "password": "nope"}, headers=HEADER)
-        assert answer.status_code == 401 and "set-cookie" not in answer.headers
+        answer = api_sign_in(client, "nobody-known")
+        assert answer.headers["location"] == "/?signin_error=failed"
+        assert not any(v.startswith(f"{COOKIE}=") for k, v in answer.headers.multi_items() if k == "set-cookie")
 
 
 def test_sign_out_clears_the_cookie():
     with TestClient(make_app()) as client:
         sign_in(client, "alice")
         answer = client.post("/api/auth/logout", headers=HEADER)
-        assert answer.status_code == 204
+        assert answer.status_code == 200 and answer.json()["end_session_url"].startswith(URL)
         value, attributes = cookie_attributes(answer)
         assert value in ("", '""') and attributes["max-age"] == "0" and attributes["path"] == "/"
         assert COOKIE not in client.cookies
@@ -109,7 +114,7 @@ def test_signing_in_again_in_one_browser_ends_its_earlier_session():
     with TestClient(app) as client:
         first = sign_in(client, "alice").cookies[COOKIE]
         use(client, first)
-        second = client.post("/api/auth/connect", json={"username": "bob", "password": "bob-pw"}, headers=HEADER)
+        second = api_sign_in(client, "bob")
         assert second.cookies[COOKIE] != first
         assert app.state.session.resolve(first) is None
         assert realm.ended() == ["refresh-alice-1"]
@@ -129,7 +134,7 @@ def test_sign_out_ends_only_the_callers_session():
         bobs = app.state.session.resolve(bob)
         bobs_token = bobs.token()
         use(client, alice)
-        assert client.post("/api/auth/logout", headers=HEADER).status_code == 204
+        assert client.post("/api/auth/logout", headers=HEADER).status_code == 200
         assert realm.ended() == ["refresh-alice-1"]
         # Bob stays signed in, with his token.
         use(client, bob)
@@ -154,7 +159,7 @@ def test_a_sign_out_with_a_stale_cookie_is_refused_and_clears_the_cookie(stale):
         bob = sign_in(client, "bob").cookies[COOKIE]
         alice = sign_in(client, "alice").cookies[COOKIE]
         if stale == "ended":
-            assert client.post("/api/auth/logout", headers=HEADER).status_code == 204
+            assert client.post("/api/auth/logout", headers=HEADER).status_code == 200
         use(client, alice if stale == "ended" else "not-a-session")
         ended_before = realm.ended()
         answer = client.post("/api/auth/logout", headers=HEADER)
@@ -179,7 +184,7 @@ def test_sign_out_with_the_provider_down_still_ends_the_session():
     with TestClient(app) as client:
         alice = sign_in(client, "alice").cookies[COOKIE]
         realm.down = True
-        assert client.post("/api/auth/logout", headers=HEADER).status_code == 204
+        assert client.post("/api/auth/logout", headers=HEADER).status_code == 200
         assert app.state.session.resolve(alice) is None
 
 
@@ -198,7 +203,7 @@ def _api_routes(app):
                 yield method.upper(), path
 
 
-def test_every_api_route_but_three_refuses_a_request_without_a_session():
+def test_every_api_route_but_the_open_ones_refuses_a_request_without_a_session():
     app = make_app()
     routes = list(_api_routes(app))
     assert len(routes) > 60 and OPEN <= set(routes)
@@ -217,8 +222,9 @@ def test_the_open_routes_answer_without_a_session():
     with TestClient(make_app()) as client:
         assert client.get("/api/auth/config").json() == {"enabled": True, "provider": "Keycloak"}
         assert client.get("/api/auth/status").json()["valid"] is False
-        answer = client.post("/api/auth/connect", json={"username": "alice", "password": "alice-pw"}, headers=HEADER)
-        assert answer.status_code == 200
+        assert client.get("/api/auth/login", follow_redirects=False).status_code == 302
+        answer = client.get("/api/auth/callback", params={"code": "c", "state": "s"}, follow_redirects=False)
+        assert (answer.status_code, answer.headers["location"]) == (302, "/?signin_error=state")
 
 
 @pytest.mark.parametrize("path", ["/api/ngsi/ws", "/ws/run/some-run"])
@@ -267,7 +273,7 @@ def test_with_sign_in_off_nothing_is_refused_for_want_of_a_session():
             assert answer.status_code not in (401, 403) or NO_SESSION not in answer.text, (method, template)
             assert NO_HEADER not in answer.text, (method, template)
         assert client.get("/api/auth/status").json()["valid"] is False
-        assert client.post("/api/auth/logout").status_code == 204
+        assert client.post("/api/auth/logout").json() == {"end_session_url": None}
         # A change without the header and without a session passes the checks (and fails later, here for the model).
         started = client.post("/api/agent/run", json={"machine_id": "m", "issue": "i"})
         assert started.status_code not in (401, 403)
@@ -301,13 +307,11 @@ def test_a_change_without_the_header_is_forbidden_and_changes_nothing():
         assert client.get("/api/auth/status").json()["valid"] is True
 
 
-def test_the_sign_in_needs_the_header_too():
-    realm = Realm()
-    with TestClient(make_app(realm)) as client:
-        answer = client.post("/api/auth/connect", json={"username": "alice", "password": "alice-pw"})
-        assert (answer.status_code, answer.json()["error"]["kind"]) == (403, "forbidden")
-        assert "set-cookie" not in answer.headers
-        assert realm.calls == []  # the provider was never asked
+def test_the_sign_in_is_a_navigation_without_the_header():
+    """The sign-in's start and return are browser navigations: no header, the state bound to the cookie instead."""
+    with TestClient(make_app()) as client:
+        answer = api_sign_in(client, "alice")
+        assert answer.status_code == 302 and answer.cookies[COOKIE]
 
 
 def test_reads_need_no_header():

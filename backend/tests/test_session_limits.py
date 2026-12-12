@@ -30,7 +30,8 @@ from app.auth import KeycloakSession
 from app.config import ConfigError, load_settings
 from app.main import create_app
 from tests.conftest import make_settings
-from tests.session_support import ADMIN, HEADER, READER, URL, Realm, until
+from tests.session_support import ADMIN, READER, URL, Realm, api_sign_in, until
+from tests.session_support import sign_in as store_sign_in
 
 IDLE, MAX = 100, 250
 LIMITS = {"session_idle_timeout_s": IDLE, "session_max_lifespan_s": MAX}
@@ -89,7 +90,7 @@ def test_idle_equal_to_the_maximum_is_allowed(monkeypatch):
 async def test_an_idle_session_ends_and_the_provider_is_told():
     realm, clock = Realm(expires_in=10_000), Clock()
     s = limited(realm, clock)
-    op = await s.connect("alice", "alice-pw")
+    op = await store_sign_in(s, "alice")
     refresh = next(token for token, user in realm.owners.items() if user == "alice")
     clock.now += IDLE + 1
     assert s.resolve(op.id) is None
@@ -103,7 +104,7 @@ async def test_an_idle_session_ends_and_the_provider_is_told():
 async def test_a_request_resets_the_idle_time():
     clock = Clock()
     s = limited(Realm(expires_in=10_000), clock, session_max_lifespan_s=1000)
-    op = await s.connect("alice", "alice-pw")
+    op = await store_sign_in(s, "alice")
     clock.now += IDLE - 10
     assert s.resolve(op.id) is op  # a request: activity
     clock.now += IDLE - 10
@@ -117,7 +118,7 @@ async def test_a_request_resets_the_idle_time():
 async def test_the_status_is_no_activity():
     clock = Clock()
     s = limited(Realm(expires_in=10_000), clock)
-    op = await s.connect("alice", "alice-pw")
+    op = await store_sign_in(s, "alice")
     for _ in range(IDLE // 20):
         clock.now += 20
         assert s.resolve(op.id, active=False) is op  # the UI's status check, every 20 s here
@@ -130,7 +131,7 @@ async def test_the_status_is_no_activity():
 async def test_the_absolute_limit_ends_a_busy_session():
     clock = Clock()
     s = limited(Realm(expires_in=10_000), clock)
-    op = await s.connect("alice", "alice-pw")
+    op = await store_sign_in(s, "alice")
     while clock.now + 50 < 1000 + MAX:
         clock.now += 50
         assert s.resolve(op.id) is op
@@ -143,9 +144,9 @@ async def test_the_absolute_limit_ends_a_busy_session():
 async def test_a_limit_ends_only_that_session():
     clock = Clock()
     s = limited(Realm(expires_in=10_000), clock)
-    alice = await s.connect("alice", "alice-pw")
+    alice = await store_sign_in(s, "alice")
     clock.now += 50
-    bob = await s.connect("bob", "bob-pw")
+    bob = await store_sign_in(s, "bob")
     clock.now += 60  # alice idle 110 s, bob 60 s
     assert s.resolve(alice.id) is None
     assert s.resolve(bob.id) is bob and bob.token()
@@ -156,7 +157,7 @@ async def test_the_background_refresh_stops_once_idle_and_ends_the_session():
     # A token for 61 s is refreshed after about a second of real time; the fake clock then jumps beyond the idle time.
     realm, clock = Realm(expires_in=61), Clock()
     s = limited(realm, clock)
-    op = await s.connect("alice", "alice-pw")
+    op = await store_sign_in(s, "alice")
     await until(lambda: realm.refreshes("alice") >= 1)
     clock.now += IDLE + 1
     await until(lambda: op.ended, within=5)  # without any request
@@ -171,7 +172,7 @@ async def test_the_background_refresh_stops_once_idle_and_ends_the_session():
 async def test_the_status_says_when_the_limits_are_reached():
     clock = Clock()
     s = limited(Realm(expires_in=10_000), clock)
-    op = await s.connect("alice", "alice-pw")
+    op = await store_sign_in(s, "alice")
     clock.now += 30
     status = op.status()
     assert (status["session_idle_expires_in_s"], status["session_expires_in_s"]) == (IDLE - 30, MAX - 30)
@@ -192,8 +193,8 @@ def make_app(realm=None, clock=None, **settings):
 
 def sign_in(client, name):
     client.cookies.clear()
-    answer = client.post("/api/auth/connect", json={"username": name, "password": f"{name}-pw"}, headers=HEADER)
-    assert answer.status_code == 200, answer.text
+    answer = api_sign_in(client, name)
+    assert answer.status_code == 302 and "signin_error" not in answer.headers["location"], answer.headers
     return answer.cookies[COOKIE]
 
 

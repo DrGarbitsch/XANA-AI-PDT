@@ -24,7 +24,7 @@ from fastapi.testclient import TestClient
 from app.auth import MAX_SESSIONS, KeycloakSession, token_claims
 from app.main import create_app
 from tests.conftest import make_settings
-from tests.session_support import ADMIN, HEADER, READER, URL, Realm
+from tests.session_support import ADMIN, HEADER, READER, URL, Realm, api_sign_in
 from tests.test_kms import Kube, make
 
 COOKIE = "xana_session"
@@ -78,8 +78,8 @@ def signed_in(client, *names):
     cookies = {}
     for name in names:
         client.cookies.clear()
-        answer = client.post("/api/auth/connect", json={"username": name, "password": f"{name}-pw"}, headers=HEADER)
-        assert answer.status_code == 200
+        answer = api_sign_in(client, name)
+        assert answer.status_code == 302 and "signin_error" not in answer.headers["location"]
         cookies[name] = answer.cookies[COOKIE]
     return cookies
 
@@ -168,11 +168,16 @@ def _api_routes(app):
                 yield method.upper(), re.sub(r"\{[^}]+\}", "x", path)
 
 
-OPEN = {("GET", "/api/auth/config"), ("GET", "/api/auth/status"), ("POST", "/api/auth/connect")}
+OPEN = {
+    ("GET", "/api/auth/config"),
+    ("GET", "/api/auth/status"),
+    ("GET", "/api/auth/login"),
+    ("GET", "/api/auth/callback"),
+}
 
 
 def test_a_request_without_a_cookie_reaches_no_platform_service(monkeypatch):
-    """Every route under /api but the open three: refused before anything is read or written anywhere."""
+    """Every route under /api but the open ones: refused before anything is read or written anywhere."""
     app = make_app()
     calls = []
     app.state.ontology._transport = httpx.MockTransport(lambda request: calls.append(request) or httpx.Response(200))

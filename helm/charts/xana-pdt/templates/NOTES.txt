@@ -26,6 +26,8 @@ in Secret {{ include "xana-pdt.databaseSecret" . }}. After a password change on 
 {{- if .Values.backend.config.KEYCLOAK_URL }}
 
 Sign-in is on: each operator signs in with their own session, and the API refuses requests without one.
+Operators sign in on Keycloak's page through the client {{ .Values.backend.config.KEYCLOAK_OPERATOR_CLIENT_ID }}, which must accept the
+redirect address {{ $r.publicUrl }}/api/auth/callback and the post-logout address {{ $r.publicUrl }}/.
 {{- with $r.serviceClientId }}
 Machine events and live updates use the platform's service client {{ . }}.
 {{- end }}

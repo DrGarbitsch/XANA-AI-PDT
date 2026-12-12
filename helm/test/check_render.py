@@ -42,6 +42,10 @@ CA_PATH = "/etc/xana/database-ca/ca.crt"
 CREDENTIALS = ("backend.databaseCredentials.username=xana", "backend.databaseCredentials.password=p@ss:w/rd %+x")
 ENCODED_PASSWORD = "p%40ss%3Aw%2Frd%20%25%2Bx"
 
+# Sign-in on: Keycloak's address and the operator client's secret, which the backend then needs (one --set).
+OPERATOR_SECRET = "operator-render-check-value"
+SIGN_IN = f"backend.config.KEYCLOAK_URL=https://kc.example.org,backend.secret.KEYCLOAK_OPERATOR_CLIENT_SECRET={OPERATOR_SECRET}"
+
 
 def flags_for(settings, credentials: bool) -> list[str]:
     flags = []
@@ -333,8 +337,12 @@ PAIRS = (
      "KEYCLOAK_URL is required when KEYCLOAK_SERVICE_CLIENT_ID is set"),
     (("backend.config.KEYCLOAK_USER_ADMIN_CLIENT_ID=x", "backend.config.KEYCLOAK_URL=http://k"),
      "KEYCLOAK_USER_ADMIN_CLIENT_ID and KEYCLOAK_USER_ADMIN_CLIENT_SECRET must be set together"),
-    (("backend.config.KEYCLOAK_ACCOUNT_URL=https://k/realms/iff/account",),
-     "KEYCLOAK_URL is required when KEYCLOAK_ACCOUNT_URL is set"),
+    (("backend.config.KEYCLOAK_URL=http://k",), "KEYCLOAK_OPERATOR_CLIENT_SECRET is required when KEYCLOAK_URL is set"),
+    (("backend.config.KEYCLOAK_URL=http://k", "backend.secret.KEYCLOAK_OPERATOR_CLIENT_SECRET=x", "ingress.host="),
+     "PUBLIC_URL is required when KEYCLOAK_URL is set"),
+    (("backend.config.KEYCLOAK_URL=http://k", "backend.secret.KEYCLOAK_OPERATOR_CLIENT_SECRET=x",
+      "backend.config.PUBLIC_URL=https://x/?a=b"),
+     "must be an http or https address without a query, for example https://xana.example.org"),
     (("backend.secret.LANGFUSE_PUBLIC_KEY=x",), "LANGFUSE_PUBLIC_KEY and LANGFUSE_SECRET_KEY must be set together"),
     (("backend.config.ALERTA_URL=http://alerta:8080",),
      "must end in /api, for example http://alerta:8080/api; without it, Alerta answers with its web page"),
@@ -384,7 +392,7 @@ def check_machine_events_settings(chart: str) -> None:
         "backend.config.CALLBACK_BASE_URL=http://x-backend:8000",
         f"backend.secret.EVENT_WEBHOOK_SECRET={SECRET_VALUE}",
         f"backend.secret.KEYCLOAK_SERVICE_CLIENT_SECRET={SECRET_VALUE}",
-        "backend.config.KEYCLOAK_SERVICE_CLIENT_ID=xana-events", "backend.config.KEYCLOAK_URL=https://kc.example.org",
+        "backend.config.KEYCLOAK_SERVICE_CLIENT_ID=xana-events", SIGN_IN,
     )
     config = rendered["ConfigMap/x-backend"]["data"]
     assert config["CALLBACK_BASE_URL"] == "http://x-backend:8000"
@@ -395,7 +403,8 @@ def check_machine_events_settings(chart: str) -> None:
 
 SERVICE_CLIENT_LOOKUP = ('backend.secretLookups=[{"variable":"KEYCLOAK_SERVICE_CLIENT_SECRET",'
                          '"secret":"keycloak-client-secret-xana","key":"CLIENT_SECRET","namespace":"$platformNamespace"}]')
-SIGN_IN = "backend.config.KEYCLOAK_URL=https://kc.example.org"
+OPERATOR_LOOKUP = ('backend.secretLookups=[{"variable":"KEYCLOAK_OPERATOR_CLIENT_SECRET",'
+                   '"secret":"keycloak-client-secret-xana-operator","key":"CLIENT_SECRET","namespace":"$platformNamespace"}]')
 
 
 def platform_client(found: bool) -> str:
@@ -506,14 +515,56 @@ def check_user_management(chart: str) -> None:
     assert rendered["ConfigMap/x-backend"]["data"]["KEYCLOAK_USER_ADMIN_CLIENT_ID"] == "xana-user-admin"
 
 
-def check_account_page(chart: str) -> None:
-    """The account page where a new user sets their own password: passed when given, nothing when empty."""
-    page = "https://login.example.org/auth/realms/iff/account"
-    config = render(chart, SIGN_IN, f"backend.config.KEYCLOAK_ACCOUNT_URL={page}")["ConfigMap/x-backend"]["data"]
-    assert config["KEYCLOAK_ACCOUNT_URL"] == page, config
-    assert "KEYCLOAK_ACCOUNT_URL" not in render(chart, SIGN_IN)["ConfigMap/x-backend"]["data"]
-    error = render_error(chart, f"backend.config.KEYCLOAK_ACCOUNT_URL={page}")
-    assert "KEYCLOAK_URL is required when KEYCLOAK_ACCOUNT_URL is set" in error, error
+def operator_client(found: bool) -> str:
+    data = {"iff/keycloak-client-secret-xana-operator": {"CLIENT_ID": "xana-operator", "CLIENT_SECRET": SECRET_VALUE}}
+    return f"testLookups={json.dumps(data if found else {})}"
+
+
+def check_operator_client(chart: str) -> None:
+    """The client operators sign in through: its ID and the secret read from the platform, only with sign-in on."""
+    keycloak = "backend.config.KEYCLOAK_URL=https://kc.example.org"
+    ingress = ("ingress.host=xana.local", "ingress.tlsSecret=")
+    rendered = render(chart, f"json:{OPERATOR_LOOKUP}", f"json:{operator_client(True)}", keycloak, *ingress)
+    config = rendered["ConfigMap/x-backend"]["data"]
+    assert config["KEYCLOAK_OPERATOR_CLIENT_ID"] == "xana-operator", config
+    assert config["PUBLIC_URL"] == "http://xana.local", config
+    assert rendered["Secret/x-backend"]["stringData"]["KEYCLOAK_OPERATOR_CLIENT_SECRET"] == SECRET_VALUE
+    assert all(SECRET_VALUE not in str(d.get("data")) for k, d in rendered.items() if k.startswith("ConfigMap/"))
+
+    # The platform without the client: the backend's message.
+    error = render_error(chart, f"json:{OPERATOR_LOOKUP}", f"json:{operator_client(False)}", keycloak)
+    assert "KEYCLOAK_OPERATOR_CLIENT_SECRET is required when KEYCLOAK_URL is set" in error, error
+
+    # Sign-in off: nothing of the client and no address, even where the platform has the client.
+    rendered = render(chart, f"json:{OPERATOR_LOOKUP}", f"json:{operator_client(True)}",
+                      "backend.config.KEYCLOAK_PUBLIC_URL=https://login.example.org")
+    config = rendered["ConfigMap/x-backend"]["data"]
+    assert not {"KEYCLOAK_OPERATOR_CLIENT_ID", "PUBLIC_URL", "KEYCLOAK_PUBLIC_URL"} & set(config), config
+    assert "KEYCLOAK_OPERATOR_CLIENT_SECRET" not in rendered.get("Secret/x-backend", {}).get("stringData", {})
+
+    # Without a cluster: it renders; the secret is read when deploying.
+    raw = render(chart, f"json:{OPERATOR_LOOKUP}", keycloak, raw=True)
+    assert "Not read: KEYCLOAK_OPERATOR_CLIENT_SECRET" in raw, raw
+
+    # Another client, given.
+    config = render(chart, SIGN_IN, "backend.config.KEYCLOAK_OPERATOR_CLIENT_ID=my-operators")["ConfigMap/x-backend"]["data"]
+    assert config["KEYCLOAK_OPERATOR_CLIENT_ID"] == "my-operators"
+
+
+def check_public_url(chart: str) -> None:
+    """XANA's address: given, else from the Ingress, https with a TLS Secret; Keycloak's for browsers when given."""
+    def config(*settings: str) -> dict:
+        return render(chart, SIGN_IN, *settings)["ConfigMap/x-backend"]["data"]
+
+    assert config("ingress.host=xana.example.org", "ingress.tlsSecret=xana-tls")["PUBLIC_URL"] == "https://xana.example.org"
+    assert config("ingress.host=xana.local")["PUBLIC_URL"] == "http://xana.local"
+    given = config("backend.config.PUBLIC_URL=https://xana.example.org/", "ingress.host=other.example.org")
+    assert given["PUBLIC_URL"] == "https://xana.example.org/"
+    assert list(given).count("PUBLIC_URL") == 1
+    assert "KEYCLOAK_PUBLIC_URL" not in config()
+    assert config("backend.config.KEYCLOAK_PUBLIC_URL=https://login.example.org/auth")["KEYCLOAK_PUBLIC_URL"] == "https://login.example.org/auth"
+    error = render_error(chart, SIGN_IN, "ingress.host=")
+    assert "PUBLIC_URL is required when KEYCLOAK_URL is set" in error, error
 
 
 def check_auto_archive_setting(chart: str) -> None:
@@ -692,7 +743,8 @@ CHECKS = (
     check_machine_events_settings,
     check_platform_service_client,
     check_user_management,
-    check_account_page,
+    check_operator_client,
+    check_public_url,
     check_auto_archive_setting,
     check_session_limits,
     check_tracing_address,

@@ -22,6 +22,7 @@ import logging
 import threading
 from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import parse_qsl
 
 import httpx
 import psycopg
@@ -1453,10 +1454,18 @@ class _Platform(BaseHTTPRequestHandler):
     def do_POST(self):
         content = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
         if "/protocol/openid-connect/token" in self.path:
-            kind = "client_credentials" if "client_credentials" in content else "password"
+            from tests.session_support import jwt, read_code
+
+            form = dict(parse_qsl(content))
+            kind = "client_credentials" if form.get("grant_type") == "client_credentials" else "operator"
             self.grants.append(kind)
             token = "service-token" if kind == "client_credentials" else _operator_jwt()
-            self._send(200, {"access_token": token, "refresh_token": "r", "expires_in": 300})
+            answer = {"access_token": token, "refresh_token": "r", "expires_in": 300}
+            if form.get("grant_type") == "authorization_code":
+                issuer = f"http://{self.headers['Host']}{self.path.split('/protocol/')[0]}"
+                nonce = (read_code(form.get("code", "")) or {}).get("nonce")
+                answer["id_token"] = jwt(iss=issuer, aud="xana-operator", nonce=nonce)
+            self._send(200, answer)
         elif "/protocol/openid-connect/logout" in self.path:
             self._send(204)
         else:
@@ -1539,10 +1548,10 @@ async def test_a_triggered_run_with_nobody_signed_in_uses_the_service_identity(u
 
 
 async def sign_in(client):
-    signed_in = await client.post(
-        "/api/auth/connect", json={"username": "operator", "password": "x"}, headers={"X-XANA-Request": "1"}
-    )
-    assert signed_in.status_code == 200, signed_in.text
+    from tests.session_support import api_sign_in_async
+
+    signed_in = await api_sign_in_async(client, "operator")
+    assert signed_in.status_code == 302 and "signin_error" not in signed_in.headers["location"], signed_in.headers
     return signed_in
 
 
@@ -1556,7 +1565,7 @@ async def test_operators_signing_in_and_out_change_nothing_of_the_machine_watch(
         made = [grant for grant in _Platform.grants]
         assert made == ["client_credentials"]
         await sign_in(client)
-        assert (await client.post("/api/auth/logout", headers={"X-XANA-Request": "1"})).status_code == 204
+        assert (await client.post("/api/auth/logout", headers={"X-XANA-Request": "1"})).status_code == 200
         await asyncio.sleep(0.05)
         assert watch_.state == ACTIVE
         assert watch_._token == app.state.service_identity.token

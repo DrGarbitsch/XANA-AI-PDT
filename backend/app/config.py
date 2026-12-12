@@ -76,11 +76,16 @@ class Settings(BaseSettings):
     keycloak_user_admin_client_secret: SecretStr | None = None
     tenant_admin_role: str = Field("Tenant-Admin", min_length=1)
     keycloak_fuseki_client_id: str = Field("fuseki", min_length=1)
-    # The identity provider's account page as browsers reach it, where a new user sets their own password; by default
-    # derived from keycloak_url, which may be an address only the backend reaches (see `account_page`).
-    keycloak_account_url: str | None = None
+    # Sign-in: operators sign in on the identity provider's page (authorization code flow with PKCE) through this
+    # confidential client of their own; keycloak_client_id stays the platform's client whose roles are read.
+    keycloak_operator_client_id: str = Field("xana-operator", min_length=1)
+    keycloak_operator_client_secret: SecretStr | None = None
+    # XANA as browsers reach it: the sign-in's redirect address is <public_url>/api/auth/callback. And the identity
+    # provider as browsers reach it, by default keycloak_url, which may be an address only the backend reaches.
+    public_url: str | None = None
+    keycloak_public_url: str | None = None
     # How long an operator's session lasts without activity, and at most, in seconds: the platform realm's SSO session
-    # limits, which don't reach XANA's sessions by themselves (offline refresh tokens, refreshed in the background).
+    # limits, which don't reach XANA's sessions by themselves (the backend refreshes them in the background).
     session_idle_timeout_s: int = Field(28800, gt=0)
     session_max_lifespan_s: int = Field(86400, gt=0)
 
@@ -190,17 +195,25 @@ class Settings(BaseSettings):
     def _http_address(cls, value: str | None) -> str | None:
         return value and with_scheme(value, "http")
 
-    @field_validator("keycloak_account_url")
+    @field_validator("public_url", "keycloak_public_url")
     @classmethod
-    def _web_address(cls, value: str | None) -> str | None:
-        """A link shown to operators: only http and https, so that no other scheme reaches a page."""
+    def _browser_address(cls, value: str | None) -> str | None:
+        """An address browsers are sent to: only http and https, with a host, and without a query or fragment, as
+        paths are added to it. Kept without a trailing slash."""
         if not value:
             return None
-        if not re.match(r"https?://[^\s/]", value, re.IGNORECASE):
-            raise ValueError(
-                "must be an http or https address, for example https://keycloak.example.org/realms/iff/account"
-            )
-        return value
+        parts = urlsplit(value)
+        if (
+            parts.scheme.lower() not in ("http", "https")
+            or not parts.hostname
+            or parts.query
+            or parts.fragment
+            or "?" in value
+            or "#" in value
+            or any(c.isspace() for c in value)
+        ):
+            raise ValueError("must be an http or https address without a query, for example https://xana.example.org")
+        return value.rstrip("/")
 
     @field_validator("mqtt_broker_url", "mqtt_broker_notify_url")
     @classmethod
@@ -258,8 +271,16 @@ class Settings(BaseSettings):
             raise ValueError("KEYCLOAK_USER_ADMIN_CLIENT_ID and KEYCLOAK_USER_ADMIN_CLIENT_SECRET must be set together")
         if self.keycloak_user_admin_client_id and not self.keycloak_url:
             raise ValueError("KEYCLOAK_URL is required when KEYCLOAK_USER_ADMIN_CLIENT_ID is set")
-        if self.keycloak_account_url and not self.keycloak_url:
-            raise ValueError("KEYCLOAK_URL is required when KEYCLOAK_ACCOUNT_URL is set")
+        return self
+
+    @model_validator(mode="after")
+    def _sign_in_is_complete(self) -> Settings:
+        if self.keycloak_url and not self.keycloak_operator_client_secret:
+            raise ValueError("KEYCLOAK_OPERATOR_CLIENT_SECRET is required when KEYCLOAK_URL is set")
+        if self.keycloak_url and not self.public_url:
+            raise ValueError("PUBLIC_URL is required when KEYCLOAK_URL is set")
+        if self.keycloak_public_url and not self.keycloak_url:
+            raise ValueError("KEYCLOAK_URL is required when KEYCLOAK_PUBLIC_URL is set")
         return self
 
     @model_validator(mode="after")
@@ -269,14 +290,10 @@ class Settings(BaseSettings):
         return self
 
     @property
-    def account_page(self) -> str | None:
-        """Where a user sets their own password: KEYCLOAK_ACCOUNT_URL, else the realm's account page under
-        KEYCLOAK_URL. None without sign-in."""
-        if self.keycloak_account_url:
-            return self.keycloak_account_url
-        if not self.keycloak_url:
-            return None
-        return f"{self.keycloak_url.rstrip('/')}/realms/{self.keycloak_realm}/account"
+    def keycloak_browser_url(self) -> str | None:
+        """The identity provider as browsers reach it: KEYCLOAK_PUBLIC_URL, else KEYCLOAK_URL. None without sign-in."""
+        address = self.keycloak_public_url or self.keycloak_url
+        return address.rstrip("/") if address else None
 
     @model_validator(mode="after")
     def _tracing_keys_come_together(self) -> Settings:
@@ -323,6 +340,7 @@ class Settings(BaseSettings):
                 self.event_webhook_secret and self.event_webhook_secret.get_secret_value(),
                 self.keycloak_service_client_secret and self.keycloak_service_client_secret.get_secret_value(),
                 self.keycloak_user_admin_client_secret and self.keycloak_user_admin_client_secret.get_secret_value(),
+                self.keycloak_operator_client_secret and self.keycloak_operator_client_secret.get_secret_value(),
                 url_password(self.timescale_db_url.get_secret_value()),
                 url_password(self.postgres_memory_url.get_secret_value()),
             ]

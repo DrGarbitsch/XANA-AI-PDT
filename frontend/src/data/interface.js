@@ -422,8 +422,11 @@ export const SHAPES = {
   session: {
     getAuthConfig: { enabled: 'boolean', provider: 'string' },
     getSession: sessionResult,
-    signIn: sessionResult,
-    signOut: { $optional: {} },
+    // `redirect`: where the browser goes to sign in (the backend's, then the identity provider's page); `session`: the
+    // session, where the source signed in at once (the mock).
+    signIn: { redirect: '?string', session: { $optional: sessionResult } },
+    // `endSessionUrl`: the identity provider's end-session page, where the browser goes next; null with none.
+    signOut: { endSessionUrl: '?string' },
     getFactory: { id: 'string', name: 'string', owner: '?string', location: { $optional: { city: 'string', country: 'string' } } },
   },
   runs: {

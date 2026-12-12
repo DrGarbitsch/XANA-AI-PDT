@@ -208,9 +208,22 @@ describe('operations served by the backend', () => {
     await expect(backend.system.allowContext('https://example.org/c.jsonld')).rejects.toMatchObject({ kind: 'unauthorized', message })
   })
 
-  test('session: wrong credentials stay unauthorized', async () => {
-    fakeFetch({ 'POST /api/auth/connect': { status: 401, body: { error: { kind: 'unauthorized', message: 'No.' } } } })
-    await expect(backend.session.signIn({ username: 'a', password: 'b' })).rejects.toMatchObject({ kind: 'unauthorized' })
+  test('session: signing in is a navigation to the backend\'s sign-in, which returns to the given screen', async () => {
+    const fetch = fakeFetch({})
+    expect(await backend.session.signIn({ returnTo: '/alerts?status=open' })).toEqual({
+      redirect: '/api/auth/login?return_to=%2Falerts%3Fstatus%3Dopen',
+      session: null,
+    })
+    expect(await backend.session.signIn()).toEqual({ redirect: '/api/auth/login?return_to=%2F', session: null })
+    expect(fetch.calls).toEqual([])
+  })
+
+  test('session: signing out answers the identity provider\'s end-session page, or none with sign-in off', async () => {
+    const endSessionUrl = 'https://login.example.org/realms/iff/protocol/openid-connect/logout?id_token_hint=t'
+    fakeFetch({ 'POST /api/auth/logout': { body: { end_session_url: endSessionUrl } } })
+    expect(await backend.session.signOut()).toEqual({ endSessionUrl })
+    fakeFetch({ 'POST /api/auth/logout': { body: { end_session_url: null } } })
+    expect(await backend.session.signOut()).toEqual({ endSessionUrl: null })
   })
 
   test('system.getHealth, fresh or cached', async () => {
@@ -244,39 +257,23 @@ describe('the session cookie and the request header', () => {
     expect(fetch.inits[0].headers['X-XANA-Request']).toBeUndefined()
   })
 
-  test('the sign-in and the sign-out carry it, as every change does', async () => {
-    const fetch = fakeFetch({
-      'POST /api/auth/connect': { body: { valid: true, user: { username: 'op' } } },
-      'POST /api/auth/logout': { status: 204 },
-    })
-    await backend.session.signIn({ username: 'op', password: 'pw' })
+  test('the sign-out carries it, as every change does', async () => {
+    const fetch = fakeFetch({ 'POST /api/auth/logout': { body: { end_session_url: null } } })
     await backend.session.signOut()
-    expect(fetch.inits.map((i) => [i.headers['X-XANA-Request'], i.credentials])).toEqual([['1', 'same-origin'], ['1', 'same-origin']])
+    expect(fetch.inits.map((i) => [i.headers['X-XANA-Request'], i.credentials])).toEqual([['1', 'same-origin']])
   })
 
-  test('a sign-in refused for a pending password change carries the reason and the account page', async () => {
-    fakeFetch({
-      'POST /api/auth/connect': {
-        status: 401,
-        body: { error: { kind: 'unauthorized', message: 'Not set up.', details: { reason: 'password_change_pending', account_url: 'http://localhost:8081/realms/iff/account' } } },
-      },
-    })
-    await expect(backend.session.signIn({ username: 'anna', password: 'temporary' })).rejects.toMatchObject({
-      kind: 'unauthorized', details: { reason: 'password_change_pending', accountUrl: 'http://localhost:8081/realms/iff/account' },
-    })
-  })
-
-  test('a 401 from a route that needs a session tells whoever listens, a 401 of the sign-in does not', async () => {
+  test('a 401 from a route that needs a session tells whoever listens, a 401 of the sign-out does not', async () => {
     const heard = vi.fn()
     const stop = onSessionRefused(heard)
     fakeFetch({
       'GET /api/agent/runs': { status: 401, body: { error: { kind: 'unauthorized', message: 'Sign in first: this needs a valid session.' } } },
-      'POST /api/auth/connect': { status: 401, body: { error: { kind: 'unauthorized', message: 'Wrong.' } } },
+      'POST /api/auth/logout': { status: 401, body: { error: { kind: 'unauthorized', message: 'Sign in first.' } } },
       'GET /api/incidents': { status: 404, body: { error: { kind: 'not_found', message: 'No.' } } },
     })
     await expect(runs.listActiveRuns()).rejects.toMatchObject({ kind: 'unauthorized' })
     expect(heard).toHaveBeenCalledTimes(1)
-    await expect(backend.session.signIn({ username: 'a', password: 'b' })).rejects.toMatchObject({ kind: 'unauthorized' })
+    await expect(backend.session.signOut()).rejects.toMatchObject({ kind: 'unauthorized' })
     await expect(incidents.listIncidents({})).rejects.toMatchObject({ kind: 'not_found' })
     expect(heard).toHaveBeenCalledTimes(1)
     stop()

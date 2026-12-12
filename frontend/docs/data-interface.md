@@ -64,12 +64,16 @@ The optional knowledge base has no backend: with its build setting on, its opera
 |---|---|---|---|
 | `getAuthConfig()` | — | `{ enabled, provider, backendUnreachable? }`: whether sign-in is required, the identity provider's name, and, on the backend source, that the backend has not answered yet | `unavailable` |
 | `getSession()` | — | `{ valid, user: { username, name, email } \| null, factoryId, companyId, tokenExpiresInS, mayReadData, readRole, mayWriteData, writeRole, mayManageUsers, manageUsersRole }`; `tokenExpiresInS` is the time left on the current token, or `null`; `mayReadData`/`mayWriteData` say whether the operator may read (Factory-Admin or Factory-Reader) and change (Factory-Admin) the factory's data, `null` without a session, and `readRole`/`writeRole` name the roles that may; `mayManageUsers` says whether the operator is a tenant superuser (`false` without a session) and `manageUsersRole` names the role that may (`realm role Tenant-Admin`; a client role of that name does not count), which gives no right on the data by itself | `unavailable` |
-| `signIn({ username, password })` | credentials | the new session (as `getSession`) | `unauthorized` (wrong credentials; or, with `details: { reason: 'password_change_pending', accountUrl }`, the correct temporary password of a user who must first set their own on the identity provider's account page `accountUrl`), `unavailable` (provider unreachable) |
-| `signOut()` | — | nothing | `unavailable` |
+| `signIn({ returnTo })` | `returnTo`: the screen to return to (path, query and fragment) | `{ redirect, session }`: on the backend source `redirect` is the backend's `/api/auth/login?return_to=…`, where the UI navigates to (the identity provider's page asks for the password, a new one at the first sign-in, and returns to `returnTo`), and `session` is null; a source that signs in at once (the mock) answers `redirect: null` and the new `session` (as `getSession`) | `unavailable` |
+| `signOut()` | — | `{ endSessionUrl }`: the identity provider's end-session page, where the UI navigates to so that the provider's session ends too and returns to XANA's start; null without one (sign-in off, the mock) | `unavailable` |
 | `getFactory()` | — | `{ id, name, owner \| null, location: { city, country } \| null }` | `not_found`, `unavailable` |
 
-**Mock specifics.** `operator` / `operator` signs in; `new.operator` / `temporary` is refused as a pending password
-change, with the account page `https://keycloak.example.org/realms/iff/account`.
+**Failed sign-ins.** The backend's return from the identity provider sends a failed sign-in to `/?signin_error=<kind>`,
+`denied`, `state`, `unavailable` or `failed`; the session gate reads it once, removes it from the address and shows its
+message (an unknown kind as `failed`).
+
+**Mock specifics.** There is no identity provider to go to: *Sign in* signs `operator` in where they are, and *Sign
+out* shows the sign-in screen at once.
 
 ## runs — implemented
 
@@ -313,10 +317,10 @@ changed here.
 | Operation | Input | Result | Errors |
 |---|---|---|---|
 | `listUsers({ search, first, max })` | `search` over username, names and e-mail; `first` the offset, `max` the page size (25 by default, at most 100) | `{ configured, reason, roleSets: [{ id, name, roles: [{ role, client, label }] }], users: [user], total, more, first, max }`; `configured: false` with the `reason` (the user management client is not set up, or sign-in is off) and nothing else; `roleSets` are Factory-Admin (`Factory-Admin` on `scorpio` and `fuseki`), Factory-Reader (likewise) and KMS deployer (realm role `kms-admin`, `client` null); a user is `{ id, username, firstName, lastName, email, enabled, passwordChangePending, tenantAdmin, roleSets: [{ set, status, missing: [label] }] }`, `status` `held`, `partial` (naming the `missing` roles as they read, such as `Factory-Admin on fuseki`) or `none`; service accounts are not listed; `more` when another page follows | `unauthorized` (no session, or not a tenant superuser), `unavailable` |
-| `createUser({ username, firstName, lastName, email, roleSets })` | all four fields required; `roleSets` the sets' `id`s | `{ user, temporaryPassword, accountUrl }`: the user, enabled, with a password change pending; the temporary password is in this answer only; `accountUrl` is the identity provider's account page, where the user sets their own before signing in to XANA | `invalid` (a field empty or not valid, or an unknown role set; the message names it), `conflict` (the username or e-mail is taken, a role missing in the realm, user management off), `unauthorized`, `unavailable` |
+| `createUser({ username, firstName, lastName, email, roleSets })` | all four fields required; `roleSets` the sets' `id`s | `{ user, temporaryPassword }`: the user, enabled, with a password change pending; the temporary password is in this answer only; the user sets a new password at their first sign-in, on the identity provider's sign-in page | `invalid` (a field empty or not valid, or an unknown role set; the message names it), `conflict` (the username or e-mail is taken, a role missing in the realm, user management off), `unauthorized`, `unavailable` |
 | `setUserRoles(id, roleSets)` | the sets the user shall hold, exactly | the user as listed; roles outside the sets are kept | `invalid`, `conflict` (a tenant superuser, or the caller), `not_found`, `unauthorized`, `unavailable` |
 | `disableUser(id)` / `enableUser(id)` | a user's `id` | the user as listed; disabling keeps the role sets and ends the user's sessions | `conflict`, `not_found`, `unauthorized`, `unavailable` |
-| `resetUserPassword(id)` | a user's `id` | `{ user, temporaryPassword, accountUrl }`, the password in this answer only; the old password stops working, the user's sessions end, a password change is pending | `conflict`, `not_found`, `unauthorized`, `unavailable` |
+| `resetUserPassword(id)` | a user's `id` | `{ user, temporaryPassword }`, the password in this answer only; the old password stops working, the user's sessions end, a password change is pending | `conflict`, `not_found`, `unauthorized`, `unavailable` |
 | `deleteUser(id, { confirm })` | `confirm`: the user's username, as typed | nothing | `invalid` (no or another username confirmed: nothing is deleted), `conflict`, `not_found`, `unauthorized`, `unavailable` |
 | `listUserActions()` | — | `{ actions: [{ at, operatorId, operatorUsername, targetId, targetUsername, action, setsBefore, setsAfter, outcome, message }], detail }`: the latest 50, newest first; `action` `create`, `roles`, `disable`, `enable`, `reset_password` or `delete`; `setsBefore`/`setsAfter` role set ids; `outcome` `succeeded`, `failed` or `refused`; never a password; `detail` says why there are none, such as no memory database | `unauthorized`, `unavailable` |
 
@@ -325,5 +329,4 @@ Factory-Reader, `mary.smith` Factory-Admin on `scorpio` only (partial) and `Fact
 disabled, `tom.berg` must change his password, and 24 workers (`worker-01` to `worker-24`) hold Factory-Reader. Without sign-in, user
 management is not configured. The development controls take Tenant-Admin from the signed-in operator, turn user
 management off (no admin client), make the identity provider unreachable for everything but the record, or leave
-the record without a memory database. Creating a user and resetting a password give the account page
-`https://keycloak.example.org/realms/iff/account`.
+the record without a memory database.

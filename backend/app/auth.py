@@ -15,6 +15,11 @@
 #
 """The operators' sessions with the identity provider.
 
+Operators sign in on the identity provider's own page: the OpenID Connect authorization code flow with PKCE, on the
+confidential operator client (`KEYCLOAK_OPERATOR_CLIENT_ID`). `begin_sign_in` keeps a pending sign-in (state, nonce,
+PKCE verifier) in memory and gives the address to send the browser to; `complete_sign_in` checks the return and
+exchanges the code for tokens. The backend never sees a password.
+
 One session per operator and browser, held in memory only, under a random identifier that only that browser holds,
 in a cookie. Each session keeps its own tokens fresh. See `operator-sessions`' design for why, and what it means.
 
@@ -31,6 +36,8 @@ import base64
 import binascii
 import contextlib
 import contextvars
+import hashlib
+import hmac
 import json
 import logging
 import secrets
@@ -38,12 +45,13 @@ import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
-from typing import Any, NoReturn
+from typing import Any
+from urllib.parse import urlencode, urlsplit
 
 import httpx
 
 from app.config import Settings
-from app.errors import conflict, unauthorized, unavailable
+from app.errors import conflict
 
 log = logging.getLogger(__name__)
 
@@ -63,6 +71,19 @@ SESSION_IDLE = "session_idle"
 SESSION_EXPIRED = "session_expired"
 # The background refresh wakes at least this long after it last looked; also for a limit already near.
 MIN_WAKE_S = 1.0
+# A sign-in started and not yet returned from the identity provider: how long it waits, and how many may wait.
+SIGN_IN_COOKIE = "xana_signin"
+SIGN_IN_TTL_S = 600
+MAX_PENDING_SIGN_INS = 1000
+# Where the identity provider sends the browser back, under PUBLIC_URL.
+CALLBACK_PATH = "/api/auth/callback"
+# Why a sign-in failed, as the UI is told (`/?signin_error=<kind>`); the UI words them, never the provider.
+SIGN_IN_DENIED = "denied"
+SIGN_IN_STATE = "state"
+SIGN_IN_UNAVAILABLE = "unavailable"
+SIGN_IN_FAILED = "failed"
+# The ID token may be this many seconds past its expiry on our clock (clocks drift).
+CLOCK_SKEW_S = 60
 
 SignInHook = Callable[[], Awaitable[None]]
 
@@ -87,6 +108,47 @@ class _Tokens:
     access: str
     refresh: str | None
     expires_at: float
+    # The ID token, for the provider's end-session address (`id_token_hint`); a refresh may bring a new one.
+    id_token: str | None = None
+
+
+@dataclass
+class _PendingSignIn:
+    """A sign-in this backend sent a browser off to complete; only its key is in that browser's cookie."""
+
+    state: str
+    nonce: str
+    verifier: str
+    return_to: str
+    replacing: str | None
+    started_at: float
+
+
+class SignInFailed(Exception):
+    """A sign-in that ends on the sign-in screen, with one of the SIGN_IN_* kinds. The message names no value."""
+
+    def __init__(self, kind: str, why: str) -> None:
+        super().__init__(why)
+        self.kind = kind
+
+
+def pkce_challenge(verifier: str) -> str:
+    """The S256 code challenge of a PKCE verifier (RFC 7636): base64url of its SHA-256, without padding."""
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    return base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
+
+
+def safe_return_to(value: str | None) -> str:
+    """Where to send the browser after the sign-in: a path of XANA's own origin, else `/`, so that the sign-in
+    can't be used to send anyone to another site."""
+    if not value or len(value) > 2000 or not value.startswith("/") or value.startswith("//"):
+        return "/"
+    if "\\" in value or any(ord(c) < 0x20 or ord(c) == 0x7F for c in value):
+        return "/"
+    parts = urlsplit(value)
+    if parts.scheme or parts.netloc:
+        return "/"
+    return value
 
 
 def token_claims(token: str) -> dict[str, Any]:
@@ -99,36 +161,6 @@ def token_claims(token: str) -> dict[str, Any]:
     except (IndexError, ValueError, binascii.Error):
         return {}
     return claims if isinstance(claims, dict) else {}
-
-
-# What Keycloak says, with 400 invalid_grant, to the correct password of an account with a pending required action,
-# such as the change of a temporary password; a wrong password gets 401 "Invalid user credentials" (design 10).
-NOT_SET_UP = "Account is not fully set up"
-NOT_SET_UP_MESSAGE = (
-    "Your account is not fully set up: set your own password on the identity provider's account page first, "
-    "then sign in here with it."
-)
-WRONG_CREDENTIALS = "The username or password is not correct."
-
-
-def _refuse_sign_in(response: httpx.Response, account_page: str | None) -> NoReturn:
-    """Tells wrong credentials from a provider refusing this client, which a new password can't fix, and from an
-    account that must first set its own password. Only that last case, which Keycloak names only for the correct
-    password, gets its own answer; any other, a disabled account included, is wrong credentials, so that the answer
-    tells nobody without the password anything about the account."""
-    try:
-        answer = response.json()
-        code, description = answer.get("error"), answer.get("error_description")
-    except (ValueError, AttributeError):
-        code = description = None
-    if code == "invalid_grant" and response.status_code == 400 and description == NOT_SET_UP:
-        raise unauthorized(
-            NOT_SET_UP_MESSAGE, details={"reason": "password_change_pending", "account_url": account_page}
-        )
-    if code == "invalid_grant" or (code is None and response.status_code == 401):
-        raise unauthorized(WRONG_CREDENTIALS)
-    known = code if isinstance(code, str) and code.replace("_", "").isalpha() else f"HTTP {response.status_code}"
-    raise unavailable(f"The identity provider refused the sign-in: {known}.")
 
 
 def _duration(seconds: int) -> str:
@@ -362,6 +394,8 @@ class OperatorSession:
                 return True  # a limit ended it meanwhile
             if tokens is None:
                 return False
+            if tokens.id_token is None:
+                tokens.id_token = self._tokens.id_token
             self._tokens = tokens
             self._learn(tokens)
             return True
@@ -395,6 +429,8 @@ class KeycloakSession:
         self._ended_by_limit: OrderedDict[str, str] = OrderedDict()
         # The provider calls of sessions a request found past a limit, which end after the request.
         self._ending: set[asyncio.Task[None]] = set()
+        # Sign-ins on their way through the identity provider's page, oldest first, by the key in their cookie.
+        self._pending: OrderedDict[str, _PendingSignIn] = OrderedDict()
 
     @property
     def enabled(self) -> bool:
@@ -407,6 +443,32 @@ class KeycloakSession:
     @property
     def factory_id(self) -> str | None:
         return self._s.factory_id
+
+    @property
+    def operator_client_id(self) -> str:
+        """The client operators sign in through; `client_id` is the platform's, whose roles are read."""
+        return self._s.keycloak_operator_client_id
+
+    @property
+    def redirect_uri(self) -> str:
+        return f"{(self._s.public_url or '').rstrip('/')}{CALLBACK_PATH}"
+
+    @property
+    def secure_sign_in_cookie(self) -> bool:
+        """Whether browsers reach XANA over HTTPS, so that the sign-in cookie may be sent only that way."""
+        return (self._s.public_url or "").lower().startswith("https://")
+
+    def _realm_path(self, base: str | None) -> str:
+        return f"{(base or '').rstrip('/')}/realms/{self._s.keycloak_realm}"
+
+    def _browser_endpoint(self, endpoint: str) -> str:
+        """An endpoint the browser is sent to: under the provider's address as browsers reach it."""
+        return f"{self._realm_path(self._s.keycloak_browser_url)}/protocol/openid-connect/{endpoint}"
+
+    def _issuers(self) -> set[str]:
+        """Who may have issued the ID token: the realm under the address the backend reaches the provider at, or the
+        one browsers reach it at. Keycloak names itself by the address it was asked at, unless its hostname is set."""
+        return {self._realm_path(self._s.keycloak_url), self._realm_path(self._s.keycloak_browser_url)}
 
     def config(self) -> dict[str, Any]:
         return {"enabled": self.enabled, "provider": PROVIDER}
@@ -551,12 +613,132 @@ class KeycloakSession:
         self._remember(session, reason)
         await self.end(session)
 
-    async def connect(self, username: str, password: str, replacing: str | None = None) -> OperatorSession:
-        """Signs an operator in, as a new session. `replacing` is the session this browser held, which ends, at the
-        backend and at the provider, once the new one is granted."""
+    # Sign-in through the identity provider's page ------------------------------------------------------
+
+    def begin_sign_in(self, return_to: str | None = None, replacing: str | None = None) -> tuple[str, str]:
+        """Starts a sign-in: keeps its state, nonce and PKCE verifier here, and answers the key for the browser's
+        sign-in cookie and the provider's authorization address to send the browser to. `replacing` is the session
+        this browser holds, which ends once the new one is granted."""
         if not self.enabled:
             raise conflict("Sign-in is not enabled on this backend.")
-        tokens = await self._sign_in(username, password)
+        self._drop_old_sign_ins()
+        key = secrets.token_urlsafe(SESSION_ID_BYTES)
+        pending = _PendingSignIn(
+            state=secrets.token_urlsafe(32),
+            nonce=secrets.token_urlsafe(32),
+            verifier=secrets.token_urlsafe(64),  # 86 characters, within RFC 7636's 43 to 128
+            return_to=safe_return_to(return_to),
+            replacing=replacing,
+            started_at=self.clock(),
+        )
+        self._pending[key] = pending
+        while len(self._pending) > MAX_PENDING_SIGN_INS:
+            self._pending.popitem(last=False)
+        query = {
+            "response_type": "code",
+            "client_id": self.operator_client_id,
+            "redirect_uri": self.redirect_uri,
+            # No offline_access: the refresh token stays bound to the provider's single sign-on session.
+            "scope": "openid",
+            "state": pending.state,
+            "nonce": pending.nonce,
+            "code_challenge": pkce_challenge(pending.verifier),
+            "code_challenge_method": "S256",
+        }
+        return key, f"{self._browser_endpoint('auth')}?{urlencode(query)}"
+
+    def _drop_old_sign_ins(self) -> None:
+        now = self.clock()
+        while self._pending:
+            key, pending = next(iter(self._pending.items()))
+            if now - pending.started_at <= SIGN_IN_TTL_S:
+                break
+            del self._pending[key]
+
+    @property
+    def pending_sign_ins(self) -> int:
+        return len(self._pending)
+
+    async def complete_sign_in(
+        self, key: str | None, state: str | None, code: str | None, error: str | None = None
+    ) -> tuple[OperatorSession, str]:
+        """Completes the sign-in the browser's cookie names, with what the provider sent back: the new session and
+        where to send the browser. Each pending sign-in is used once, whatever happens. Raises SignInFailed."""
+        pending = self._pending.pop(key, None) if key else None
+        if error:
+            # The provider's own description is never passed on; the UI words the kind.
+            if error == "access_denied":
+                raise SignInFailed(SIGN_IN_DENIED, "the identity provider denied the sign-in")
+            if error == "temporarily_unavailable":
+                raise SignInFailed(SIGN_IN_UNAVAILABLE, "the identity provider is temporarily unavailable")
+            raise SignInFailed(SIGN_IN_FAILED, f"the identity provider answered {_plain(error)}")
+        if pending is None:
+            raise SignInFailed(SIGN_IN_STATE, "no sign-in of this browser is pending")
+        if self.clock() - pending.started_at > SIGN_IN_TTL_S:
+            raise SignInFailed(SIGN_IN_STATE, "the sign-in took longer than it may")
+        if not state or not hmac.compare_digest(state.encode(), pending.state.encode()):
+            raise SignInFailed(SIGN_IN_STATE, "the state does not match the sign-in of this browser")
+        if not code:
+            raise SignInFailed(SIGN_IN_FAILED, "the identity provider sent no code")
+        tokens = await self._exchange(code, pending.verifier)
+        self._check_id_token(tokens.id_token, pending.nonce)
+        session = await self.open_session(tokens, replacing=pending.replacing)
+        return session, pending.return_to
+
+    async def _exchange(self, code: str, verifier: str) -> _Tokens:
+        grant = {
+            "grant_type": "authorization_code",
+            "code": code,
+            "redirect_uri": self.redirect_uri,
+            "code_verifier": verifier,
+        }
+        try:
+            response = await self._post("token", grant)
+        except httpx.HTTPError as error:
+            raise SignInFailed(
+                SIGN_IN_UNAVAILABLE, f"the identity provider could not be reached ({type(error).__name__})"
+            ) from None
+        if response.status_code >= 500:
+            raise SignInFailed(SIGN_IN_UNAVAILABLE, f"the identity provider answered HTTP {response.status_code}")
+        if response.status_code != 200:
+            raise SignInFailed(
+                SIGN_IN_FAILED,
+                f"the identity provider refused the code: HTTP {response.status_code} {_oauth_error(response)}",
+            )
+        try:
+            return self._tokens_from(response)
+        except ValueError as error:
+            raise SignInFailed(SIGN_IN_FAILED, f"the identity provider sent an unexpected answer ({error})") from None
+
+    def _check_id_token(self, id_token: str | None, nonce: str) -> None:
+        """The ID token came over the backend's own connection to the token endpoint, so its signature isn't checked
+        (OpenID Connect Core 3.1.3.7); its nonce, issuer, audience and expiry are."""
+        claims = token_claims(id_token) if id_token else {}
+        if not claims:
+            raise SignInFailed(SIGN_IN_FAILED, "the identity provider sent no ID token")
+        if not isinstance(claims.get("nonce"), str) or not hmac.compare_digest(
+            claims["nonce"].encode(), nonce.encode()
+        ):
+            raise SignInFailed(SIGN_IN_FAILED, "the ID token's nonce is not this sign-in's")
+        issuer = claims.get("iss")
+        if issuer not in self._issuers():
+            # The issuer is no secret, and naming it is what lets an administrator fix KEYCLOAK_PUBLIC_URL.
+            raise SignInFailed(
+                SIGN_IN_FAILED, f"the ID token's issuer {_plain(issuer, 200)} is not the identity provider's"
+            )
+        audience = claims.get("aud")
+        audiences = [audience] if isinstance(audience, str) else audience if isinstance(audience, list) else []
+        if self.operator_client_id not in audiences:
+            raise SignInFailed(SIGN_IN_FAILED, "the ID token is not for the operator client")
+        if len(audiences) > 1 and claims.get("azp") != self.operator_client_id:
+            raise SignInFailed(SIGN_IN_FAILED, "the ID token was issued to another client")
+        expires = claims.get("exp")
+        if isinstance(expires, int | float) and not isinstance(expires, bool) and expires + CLOCK_SKEW_S < self.clock():
+            raise SignInFailed(SIGN_IN_FAILED, "the ID token has expired")
+
+    async def open_session(self, tokens: _Tokens, replacing: str | None = None) -> OperatorSession:
+        """Starts a session with the tokens of a completed sign-in. `replacing` is the session this browser held,
+        which ends, at the backend and at the provider, now that the new one is granted."""
         if replacing and (earlier := self._sessions.get(replacing)) is not None:
             await self.end(earlier)
         session = OperatorSession(self, tokens)
@@ -567,6 +749,19 @@ class KeycloakSession:
         with acting_as(session):
             await self._run_hooks()
         return session
+
+    def end_session_url(self, session: OperatorSession) -> str | None:
+        """The provider's end-session address for the browser of this session, so that the provider's own single
+        sign-on session ends there too; None without an ID token."""
+        tokens = session._tokens
+        if tokens is None or not tokens.id_token:
+            return None
+        query = {
+            "id_token_hint": tokens.id_token,
+            "post_logout_redirect_uri": f"{(self._s.public_url or '').rstrip('/')}/",
+            "client_id": self.operator_client_id,
+        }
+        return f"{self._browser_endpoint('logout')}?{urlencode(query)}"
 
     async def logout(self, session: OperatorSession) -> None:
         """Ends one operator's session, at the backend and at the provider. Other sessions go on."""
@@ -593,21 +788,6 @@ class KeycloakSession:
 
     # The provider ---------------------------------------------------------------------------------------
 
-    async def _sign_in(self, username: str, password: str) -> _Tokens:
-        grant = {"grant_type": "password", "username": username, "password": password}
-        try:
-            response = await self._post("token", grant)
-        except httpx.HTTPError:
-            raise unavailable("The identity provider could not be reached.") from None
-        if response.status_code in (400, 401):
-            _refuse_sign_in(response, self._s.account_page)
-        if response.status_code != 200:
-            raise unavailable(f"The identity provider answered HTTP {response.status_code}.")
-        try:
-            return self._tokens_from(response)
-        except ValueError:
-            raise unavailable("The identity provider sent an unexpected answer.") from None
-
     async def refresh(self, refresh_token: str) -> _Tokens | None:
         """New tokens for a session, or None, after saying why without a value. Raises what the call raises."""
         response = await self._post("token", {"grant_type": "refresh_token", "refresh_token": refresh_token})
@@ -617,10 +797,13 @@ class KeycloakSession:
         return self._tokens_from(response)
 
     async def _post(self, endpoint: str, form: dict[str, str]) -> httpx.Response:
+        """A call of the operator client to the provider, under the address the backend reaches it at."""
         s = self._s
-        url = f"{s.keycloak_url.rstrip('/')}/realms/{s.keycloak_realm}/protocol/openid-connect/{endpoint}"
+        url = f"{self._realm_path(s.keycloak_url)}/protocol/openid-connect/{endpoint}"
+        secret = s.keycloak_operator_client_secret.get_secret_value() if s.keycloak_operator_client_secret else ""
+        client_auth = {"client_id": self.operator_client_id, "client_secret": secret}
         async with httpx.AsyncClient(timeout=PROVIDER_TIMEOUT_S, transport=self._transport) as client:
-            return await client.post(url, data={"client_id": s.keycloak_client_id, **form})
+            return await client.post(url, data={**client_auth, **form})
 
     def _tokens_from(self, response: httpx.Response) -> _Tokens:
         """The tokens in a provider's answer. Anything unexpected raises a ValueError, naming no value."""
@@ -628,13 +811,16 @@ class KeycloakSession:
         if not isinstance(answer, dict):
             raise ValueError("not an object")
         access, refresh, expires_in = answer.get("access_token"), answer.get("refresh_token"), answer.get("expires_in")
+        id_token = answer.get("id_token")
         if not access or not isinstance(access, str):
             raise ValueError("no access token")
         if refresh is not None and not isinstance(refresh, str):
             raise ValueError("unusable refresh token")
+        if id_token is not None and not isinstance(id_token, str):
+            raise ValueError("unusable ID token")
         if isinstance(expires_in, bool) or not isinstance(expires_in, int | float) or expires_in <= 0:
             raise ValueError("unusable expiry")
-        return _Tokens(access, refresh, self.clock() + expires_in)
+        return _Tokens(access, refresh, self.clock() + expires_in, id_token)
 
     async def _end_at_provider(self, tokens: _Tokens | None) -> None:
         """Tells the provider a session is over, if it can be told. The session has ended here either way."""
@@ -653,3 +839,19 @@ class KeycloakSession:
                 await hook()
             except Exception:
                 log.exception("A step after sign-in failed")
+
+
+def _plain(value: Any, limit: int = 60) -> str:
+    """A value the provider sent, safe for a log line: letters, digits and a few signs only, shortened."""
+    text = value if isinstance(value, str) else repr(type(value).__name__)
+    kept = "".join(c for c in text if c.isalnum() or c in "_-.:/")[:limit]
+    return kept or "(nothing usable)"
+
+
+def _oauth_error(response: httpx.Response) -> str:
+    """The OAuth error code of a refusal, never its description."""
+    try:
+        answer = response.json()
+    except ValueError:
+        return "(no error code)"
+    return _plain(answer.get("error")) if isinstance(answer, dict) else "(no error code)"

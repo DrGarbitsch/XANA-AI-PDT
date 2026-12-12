@@ -25,6 +25,7 @@
 #   The platform's, in IFF_NAMESPACE (default iff):
 #     alerta: ALERTA_API_KEY; keycloak-client-secret-xana: KEYCLOAK_SERVICE_CLIENT_SECRET;
 #     keycloak-client-secret-xana-user-admin: KEYCLOAK_USER_ADMIN_CLIENT_SECRET (used with keycloakUserAdminClientId);
+#     keycloak-client-secret-xana-operator: KEYCLOAK_OPERATOR_CLIENT_SECRET (used with keycloakUrl);
 #     ngb.acid-cluster.credentials: DATABASE_USERNAME, DATABASE_PASSWORD
 #
 #   source helm/envs/iff-cluster.sh
@@ -38,7 +39,8 @@
 # Overrides, all optional: XANA_NAMESPACE (default xana-pdt), IFF_NAMESPACE (default iff), and the Secrets' names
 # IFF_ALERTA_SECRET (default alerta),
 # IFF_KEYCLOAK_CLIENT_SECRET (default keycloak-client-secret-xana),
-# IFF_KEYCLOAK_USER_ADMIN_SECRET (default keycloak-client-secret-xana-user-admin), IFF_XANA_SECRET (default xana-pdt-credentials)
+# IFF_KEYCLOAK_USER_ADMIN_SECRET (default keycloak-client-secret-xana-user-admin),
+# IFF_KEYCLOAK_OPERATOR_SECRET (default keycloak-client-secret-xana-operator), IFF_XANA_SECRET (default xana-pdt-credentials)
 # and IFF_DATABASE_SECRET (default ngb.acid-cluster.credentials).
 #
 # It changes no shell option. A missing Secret or key is reported and skipped, and doesn't count as a failure.
@@ -91,6 +93,7 @@ _iff_export_secrets() {
   local alerta="${IFF_ALERTA_SECRET:-alerta}"
   local client="${IFF_KEYCLOAK_CLIENT_SECRET:-keycloak-client-secret-xana}"
   local user_admin="${IFF_KEYCLOAK_USER_ADMIN_SECRET:-keycloak-client-secret-xana-user-admin}"
+  local operator="${IFF_KEYCLOAK_OPERATOR_SECRET:-keycloak-client-secret-xana-operator}"
   local own="${IFF_XANA_SECRET:-xana-pdt-credentials}"
   local database="${IFF_DATABASE_SECRET:-ngb.acid-cluster.credentials}"
   if ! command -v kubectl >/dev/null; then
@@ -114,6 +117,7 @@ _iff_export_secrets() {
   _iff_secret_into ALERTA_API_KEY "$alerta" alerta-admin-key
   _iff_secret_into KEYCLOAK_SERVICE_CLIENT_SECRET "$client" CLIENT_SECRET
   _iff_secret_into KEYCLOAK_USER_ADMIN_CLIENT_SECRET "$user_admin" CLIENT_SECRET
+  _iff_secret_into KEYCLOAK_OPERATOR_CLIENT_SECRET "$operator" CLIENT_SECRET
   _iff_secret_into DATABASE_USERNAME "$database" username
   _iff_secret_into DATABASE_PASSWORD "$database" password
   echo "XANA's own Secret, in namespace $xana_namespace:"

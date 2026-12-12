@@ -362,6 +362,8 @@ def users_app(admin_realm: AdminRealm | None = None, configured: bool = True, **
 
 
 def sign_in(client: Any, name: str) -> None:
+    from tests.session_support import api_sign_in
+
     client.cookies.clear()
-    answer = client.post("/api/auth/connect", json={"username": name, "password": f"{name}-pw"}, headers=HEADER)
-    assert answer.status_code == 200, answer.text
+    answer = api_sign_in(client, name)
+    assert answer.status_code == 302 and "signin_error" not in answer.headers["location"], answer.headers

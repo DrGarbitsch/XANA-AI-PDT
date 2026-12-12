@@ -33,11 +33,15 @@ data:
   {{- if .Values.backend.postgresCredential.caSecret }}
   POSTGRES_SSLROOTCERT: {{ include "xana-pdt.databaseCaPath" . | quote }}
   {{- end }}
-  {{- $userAdmin := (include "xana-pdt.resolved" . | fromJson).userAdmin }}
+  {{- $r := include "xana-pdt.resolved" . | fromJson }}
+  {{- $signInOnly := list "KEYCLOAK_OPERATOR_CLIENT_ID" "KEYCLOAK_PUBLIC_URL" }}
   {{- range $key, $value := .Values.backend.config }}
-  {{- if or $userAdmin (ne $key "KEYCLOAK_USER_ADMIN_CLIENT_ID") }}
+  {{- if and (or $r.userAdmin (ne $key "KEYCLOAK_USER_ADMIN_CLIENT_ID")) (or $r.signIn (not (has $key $signInOnly))) (ne $key "PUBLIC_URL") }}
   {{ $key }}: {{ $value | toString | quote }}
   {{- end }}
+  {{- end }}
+  {{- with $r.publicUrl }}
+  PUBLIC_URL: {{ . | quote }}
   {{- end }}
   {{- with (include "xana-pdt.resolved" . | fromJson).serviceClientId }}
   KEYCLOAK_SERVICE_CLIENT_ID: {{ . | quote }}

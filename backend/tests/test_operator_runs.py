@@ -30,7 +30,7 @@ from app.main import AgentDeps, create_app
 from app.runs.machines import MachineResolver
 from tests.conftest import CLOSED_HTTP, make_settings
 from tests.runs_support import GATED, HEADER, Script, broker, clarify, running, start, until
-from tests.session_support import URL, Realm
+from tests.session_support import URL, Realm, api_sign_in_async
 from xana_agent import SourceUnavailable
 from xana_agent.testing import FakeContextSource, FakeHistorySource, sample_entities, sample_history
 
@@ -82,8 +82,8 @@ def make_app(url: str, realm: Realm):
 
 async def sign_in(client: httpx.AsyncClient, name: str) -> str:
     client.cookies.clear()
-    answer = await client.post("/api/auth/connect", json={"username": name, "password": f"{name}-pw"}, headers=HEADER)
-    assert answer.status_code == 200, answer.text
+    answer = await api_sign_in_async(client, name)
+    assert answer.status_code == 302 and "signin_error" not in answer.headers["location"], answer.headers
     return answer.cookies["xana_session"]
 
 

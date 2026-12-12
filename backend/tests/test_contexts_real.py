@@ -34,6 +34,8 @@ from app.memory.migrate import Migrator
 from app.memory.store import Database
 from app.ngsi.contexts import ContextAllowList
 from tests.conftest import make_settings
+from tests.keycloak_flow import OPERATOR_CLIENT
+from tests.keycloak_flow import api_sign_in as keycloak_api_sign_in
 
 pytestmark = pytest.mark.services
 KEYCLOAK = os.environ.get("TEST_KEYCLOAK_URL")
@@ -44,7 +46,9 @@ HEADER = {"X-XANA-Request": "1"}
 
 @pytest.fixture
 def client():
-    settings = make_settings(keycloak_url=KEYCLOAK, keycloak_realm="iff", keycloak_client_id="scorpio")
+    settings = make_settings(
+        keycloak_url=KEYCLOAK, keycloak_realm="iff", keycloak_client_id="scorpio", **OPERATOR_CLIENT
+    )
     db = Database(MEMORY)
 
     @asynccontextmanager
@@ -61,14 +65,15 @@ def client():
     errors.install(app)
     app.include_router(auth.router)
     app.include_router(ngsi.router, dependencies=[Depends(require_operator)])
-    with TestClient(app, headers=HEADER) as client:
+    with TestClient(app, headers=HEADER, base_url=OPERATOR_CLIENT["public_url"]) as client:
         yield client
 
 
 def sign_in(client, username):
     client.cookies.clear()
-    answer = client.post("/api/auth/connect", json={"username": username, "password": username})
-    assert answer.status_code == 200 and answer.json()["user"]["username"] == username
+    answer = keycloak_api_sign_in(client, username, username)
+    assert answer.status_code == 302 and "signin_error" not in answer.headers["location"], answer.headers
+    assert client.get("/api/auth/status").json()["user"]["username"] == username
 
 
 @needs_services

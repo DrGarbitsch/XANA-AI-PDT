@@ -17,15 +17,21 @@
 import { useState } from 'react'
 import { sourceInfo } from '../data'
 import { Button } from '../ui/components'
-import { isWebAddress } from '../ui/links'
 import { ProductMark, Wordmark } from './Brand'
 
-const MESSAGES = {
-  unauthorized: 'Username or password is not correct.',
+/** Why a sign-in at the identity provider failed, by the kind the backend's return names (`?signin_error=`). */
+export const SIGN_IN_ERRORS = {
+  denied: 'The identity provider did not sign you in. Sign in again, or ask your administrator for access.',
+  state: 'The sign-in took too long or was started in another window. Sign in again.',
   unavailable: 'The identity provider could not be reached. Try again in a moment.',
+  failed: 'The sign-in could not be completed. Sign in again; if it keeps failing, ask your administrator.',
 }
-/** The identity provider refused the correct temporary password: the user sets their own on its account page. */
-export const PASSWORD_CHANGE_PENDING = "Your account is not fully set up: set your own password on the identity provider's account page first, then sign in here with it."
+export const SIGNED_OUT = 'You signed out.'
+
+/** The message for a failed sign-in: by its kind, and an unknown kind as a failed sign-in. */
+export function signInErrorMessage(kind) {
+  return Object.hasOwn(SIGN_IN_ERRORS, kind) ? SIGN_IN_ERRORS[kind] : SIGN_IN_ERRORS.failed
+}
 
 /** "8 hours", "1 hour", "30 minutes", "45 seconds": a session limit as operators read it. */
 function duration(seconds) {
@@ -50,35 +56,30 @@ export function sessionEndedNotice(ended) {
   return null
 }
 
-/** What the sign-in screen says about a refused sign-in, and the account page to link to, if any. */
-function refusalOf(err) {
-  if (err?.kind === 'unauthorized' && err.details?.reason === 'password_change_pending') {
-    return { text: PASSWORD_CHANGE_PENDING, accountUrl: isWebAddress(err.details.accountUrl) ? err.details.accountUrl : null }
-  }
-  return { text: MESSAGES[err?.kind] ?? MESSAGES.unavailable, accountUrl: null }
-}
-
-export default function SignInScreen({ provider, onSignIn, notice = null }) {
-  const [username, setUsername] = useState('')
-  const [password, setPassword] = useState('')
+/**
+ * The sign-in screen: one button that takes the operator to the identity provider's page, which asks for the
+ * password (and a new one at the first sign-in) and returns to XANA. `error`: why the last sign-in failed (a kind of
+ * SIGN_IN_ERRORS); `notice`: why the operator is here (the session ended, or they signed out).
+ */
+export default function SignInScreen({ provider, onSignIn, notice = null, error = null }) {
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState(null)
+  const [failed, setFailed] = useState(null)
+  const message = failed ?? (error ? signInErrorMessage(error) : null)
 
-  async function submit(e) {
-    e.preventDefault()
+  async function start() {
     setBusy(true)
-    setError(null)
+    setFailed(null)
     try {
-      await onSignIn({ username, password })
-    } catch (err) {
-      setError(refusalOf(err))
+      await onSignIn()
+    } catch {
+      setFailed(SIGN_IN_ERRORS.unavailable)
       setBusy(false)
     }
   }
 
   return (
     <main className="center-screen">
-      <form className="signin card" onSubmit={submit} aria-labelledby="signin-title">
+      <section className="signin card" aria-labelledby="signin-title">
         <div className="signin__brand">
           <ProductMark size={48} />
           <div>
@@ -87,29 +88,11 @@ export default function SignInScreen({ provider, onSignIn, notice = null }) {
           </div>
         </div>
         {provider && <p className="muted">Sign in with {provider}</p>}
-        {notice && !error && <p className="signin__notice" role="status">{notice}</p>}
-        <label className="field">
-          <span className="field__label">Username</span>
-          <input name="username" autoComplete="username" required value={username} onChange={(e) => setUsername(e.target.value)} />
-        </label>
-        <label className="field">
-          <span className="field__label">Password</span>
-          <input name="password" type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
-        </label>
-        {error && (
-          <p className="signin__error" role="alert">
-            {error.text}
-            {error.accountUrl && (
-              <>
-                {' '}
-                <a href={error.accountUrl} target="_blank" rel="noopener noreferrer">Set your password (opens in a new tab)</a>
-              </>
-            )}
-          </p>
-        )}
-        <Button type="submit" variant="primary" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</Button>
+        {notice && !message && <p className="signin__notice" role="status">{notice}</p>}
+        {message && <p className="signin__error" role="alert">{message}</p>}
+        <Button type="button" variant="primary" onClick={start} disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</Button>
         {sourceInfo?.signInHint && <p className="muted signin__hint">{sourceInfo.signInHint}</p>}
-      </form>
+      </section>
     </main>
   )
 }

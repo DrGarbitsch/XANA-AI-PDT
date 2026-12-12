@@ -20,16 +20,15 @@ import logging
 
 import pytest
 
-from app.auth import MAX_SESSIONS, acting_as, current_operator, token_claims
-from app.errors import Refused
-from tests.session_support import Realm, store, until
+from app.auth import MAX_SESSIONS, SignInFailed, acting_as, current_operator, token_claims
+from tests.session_support import Realm, sign_in, store, until
 
 
 async def test_two_operators_are_signed_in_at_once():
     realm = Realm()
     s = store(realm)
-    alice = await s.connect("alice", "alice-pw")
-    bob = await s.connect("bob", "bob-pw")
+    alice = await sign_in(s, "alice")
+    bob = await sign_in(s, "bob")
     assert alice.id != bob.id
     assert s.resolve(alice.id) is alice and s.resolve(bob.id) is bob
     assert (alice.username, bob.username) == ("alice", "bob")
@@ -43,7 +42,7 @@ async def test_two_operators_are_signed_in_at_once():
 
 async def test_the_id_is_random_and_long_enough():
     s = store(Realm())
-    ids = {(await s.connect("alice", "alice-pw")).id for _ in range(5)}
+    ids = {(await sign_in(s, "alice")).id for _ in range(5)}
     assert len(ids) == 5
     # 256 bits as URL-safe base64: 43 characters.
     assert all(len(i) >= 43 for i in ids)
@@ -52,8 +51,8 @@ async def test_the_id_is_random_and_long_enough():
 
 async def test_the_session_proxies_answer_for_the_current_operator():
     s = store(Realm())
-    alice = await s.connect("alice", "alice-pw")
-    bob = await s.connect("bob", "bob-pw")
+    alice = await sign_in(s, "alice")
+    bob = await sign_in(s, "bob")
     assert current_operator() is None
     assert s.token() is None and s.status()["valid"] is False and s.data_rights() is None
     with acting_as(alice):
@@ -72,8 +71,8 @@ async def test_the_session_proxies_answer_for_the_current_operator():
 async def test_each_session_is_refreshed_on_its_own():
     realm = Realm(expires_in=61)  # refreshed about a second after it is issued
     s = store(realm)
-    alice = await s.connect("alice", "alice-pw")
-    bob = await s.connect("bob", "bob-pw")
+    alice = await sign_in(s, "alice")
+    bob = await sign_in(s, "bob")
     first_alice, first_bob = alice.token(), bob.token()
     await until(lambda: alice.token() != first_alice and bob.token() != first_bob)
     assert token_claims(alice.token())["preferred_username"] == "alice"
@@ -85,8 +84,8 @@ async def test_each_session_is_refreshed_on_its_own():
 async def test_five_failed_refreshes_end_only_that_session(caplog):
     realm = Realm(expires_in=61)
     s = store(realm)
-    alice = await s.connect("alice", "alice-pw")
-    bob = await s.connect("bob", "bob-pw")
+    alice = await sign_in(s, "alice")
+    bob = await sign_in(s, "bob")
     realm.failing.add("bob")
     with caplog.at_level(logging.WARNING):
         await until(lambda: bob.token() is None, within=5)
@@ -101,11 +100,11 @@ async def test_five_failed_refreshes_end_only_that_session(caplog):
 async def test_the_201st_sign_in_ends_the_least_recently_used_session():
     realm = Realm()
     s = store(realm)
-    sessions = [await s.connect("alice", "alice-pw") for _ in range(MAX_SESSIONS)]
+    sessions = [await sign_in(s, "alice") for _ in range(MAX_SESSIONS)]
     assert s.count == MAX_SESSIONS
     # The first one is used again, so the second is now the least recently used.
     assert s.resolve(sessions[0].id) is sessions[0]
-    newest = await s.connect("bob", "bob-pw")
+    newest = await sign_in(s, "bob")
     assert s.count == MAX_SESSIONS
     assert s.resolve(sessions[1].id) is None and sessions[1].ended
     assert s.resolve(sessions[0].id) is sessions[0]
@@ -118,9 +117,9 @@ async def test_the_201st_sign_in_ends_the_least_recently_used_session():
 async def test_signing_in_again_in_one_browser_ends_the_earlier_session():
     realm = Realm()
     s = store(realm)
-    first = await s.connect("alice", "alice-pw")
-    other = await s.connect("alice", "alice-pw")  # alice in another browser
-    again = await s.connect("bob", "bob-pw", replacing=first.id)
+    first = await sign_in(s, "alice")
+    other = await sign_in(s, "alice")  # alice in another browser
+    again = await sign_in(s, "bob", replacing=first.id)
     assert s.resolve(first.id) is None and first.token() is None
     assert s.resolve(again.id) is again and again.username == "bob"
     assert s.resolve(other.id) is other
@@ -131,10 +130,10 @@ async def test_signing_in_again_in_one_browser_ends_the_earlier_session():
 async def test_a_failed_sign_in_in_the_same_browser_keeps_the_earlier_session():
     realm = Realm()
     s = store(realm)
-    first = await s.connect("alice", "alice-pw")
-    with pytest.raises(Refused) as refused:
-        await s.connect("alice", "wrong", replacing=first.id)
-    assert refused.value.http_status == 401
+    first = await sign_in(s, "alice")
+    with pytest.raises(SignInFailed) as refused:
+        await sign_in(s, "nobody-known", replacing=first.id)
+    assert refused.value.kind == "failed"
     assert s.resolve(first.id) is first
     assert realm.ended() == []
     await s.close()
@@ -142,7 +141,7 @@ async def test_a_failed_sign_in_in_the_same_browser_keeps_the_earlier_session():
 
 async def test_replacing_an_unknown_session_is_a_plain_sign_in():
     s = store(Realm())
-    signed_in = await s.connect("alice", "alice-pw", replacing="no-such-session")
+    signed_in = await sign_in(s, "alice", replacing="no-such-session")
     assert s.resolve(signed_in.id) is signed_in
     await s.close()
 
@@ -150,8 +149,8 @@ async def test_replacing_an_unknown_session_is_a_plain_sign_in():
 async def test_sign_out_ends_one_session_at_the_backend_and_the_provider():
     realm = Realm()
     s = store(realm)
-    alice = await s.connect("alice", "alice-pw")
-    bob = await s.connect("bob", "bob-pw")
+    alice = await sign_in(s, "alice")
+    bob = await sign_in(s, "bob")
     bobs_token = bob.token()
     await s.logout(alice)
     assert s.resolve(alice.id) is None and alice.token() is None and alice.ended
@@ -165,7 +164,7 @@ async def test_sign_out_ends_one_session_at_the_backend_and_the_provider():
 async def test_sign_out_ends_the_session_when_the_provider_is_down():
     realm = Realm()
     s = store(realm)
-    alice = await s.connect("alice", "alice-pw")
+    alice = await sign_in(s, "alice")
     realm.down = True
     await s.logout(alice)
     assert s.resolve(alice.id) is None
@@ -174,7 +173,7 @@ async def test_sign_out_ends_the_session_when_the_provider_is_down():
 
 async def test_an_ended_session_is_signalled():
     s = store(Realm())
-    alice = await s.connect("alice", "alice-pw")
+    alice = await sign_in(s, "alice")
     waiting = asyncio.create_task(alice.wait_ended())
     await asyncio.sleep(0.01)
     assert not waiting.done()
@@ -187,7 +186,7 @@ async def test_close_ends_every_refresh_loop():
     s = store(Realm())
     before = set(asyncio.all_tasks())
     for name in ("alice", "bob"):
-        await s.connect(name, f"{name}-pw")
+        await sign_in(s, name)
     loops = [t for t in asyncio.all_tasks() - before if t.get_coro().__qualname__.endswith("_keep_fresh")]
     assert len(loops) == 2
     await s.close()
@@ -197,7 +196,7 @@ async def test_close_ends_every_refresh_loop():
 
 async def test_a_session_shows_no_id_or_token_in_its_text():
     s = store(Realm())
-    alice = await s.connect("alice", "alice-pw")
+    alice = await sign_in(s, "alice")
     shown = f"{alice!r} {alice!s}"
     assert alice.id not in shown and alice.token() not in shown
     await s.close()
@@ -211,7 +210,7 @@ async def test_sign_in_hooks_run_as_the_new_operator():
         seen.append(s.status()["user"]["username"])
 
     s.on_sign_in.append(hook)
-    await s.connect("bob", "bob-pw")
+    await sign_in(s, "bob")
     assert seen == ["bob"]
     assert current_operator() is None
     await s.close()
@@ -222,12 +221,12 @@ async def test_the_company_is_the_current_operators_or_else_the_latest_used_sess
     realm = Realm(alice={"ifric_company_id": "urn:company:a"}, bob={}, carol={"ifric_company_id": "urn:company:c"})
     s = store(realm)
     assert s.company_id() is None
-    alice = await s.connect("alice", "alice-pw")
-    bob = await s.connect("bob", "bob-pw")
+    alice = await sign_in(s, "alice")
+    bob = await sign_in(s, "bob")
     with acting_as(bob):
         assert s.company_id() == "urn:company:a"
     assert s.company_id() == "urn:company:a"  # outside a request
-    carol = await s.connect("carol", "carol-pw")
+    carol = await sign_in(s, "carol")
     with acting_as(alice):
         assert s.company_id() == "urn:company:a"
     assert s.company_id() == "urn:company:c"

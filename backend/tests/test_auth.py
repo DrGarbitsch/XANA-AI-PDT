@@ -25,18 +25,27 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 
-from app.auth import KeycloakSession, acting_as, token_claims
+from app.auth import KeycloakSession, SignInFailed, acting_as, token_claims
 from app.errors import Refused
 from app.health import HealthService
 from app.main import AgentDeps, Database, create_app
 from app.memory.migrate import Migrator
 from app.runs.machines import MachineResolver
-from tests.conftest import make_settings
-from tests.session_support import Realm
+from tests.conftest import OPERATOR_SECRET, make_settings
+from tests.session_support import (
+    OPERATOR_CLIENT,
+    Realm,
+    api_sign_in,
+    check_code,
+    form_of,
+    issuer_of,
+    query,
+    sign_in,
+)
+from tests.session_support import jwt as id_jwt
 from xana_agent import NgsiContextSource
 from xana_agent.sources.base import SourceUnavailable
 
-PASSWORD = "correct-horse-battery"
 HEADER = {"X-XANA-Request": "1"}
 URL = "http://keycloak.test/auth"
 
@@ -57,24 +66,31 @@ class Provider:
         self.issued = 0
         self.refresh_fails = False
         self.down = False
+        self.used_codes = set()
 
     def __call__(self, request):
-        form = dict(pair.split("=", 1) for pair in request.content.decode().split("&"))
+        form = form_of(request)
         self.calls.append((request.url.path, form))
         if self.down:
             raise httpx.ConnectError("refused")
         if request.url.path.endswith("/logout"):
             return httpx.Response(204)
-        if form["grant_type"] == "password" and form["password"] != PASSWORD:
-            return httpx.Response(401, json={"error": "invalid_grant"})
+        nonce = None
+        if form["grant_type"] == "authorization_code":
+            refused, content = check_code(request, form, self.used_codes)
+            if refused is not None:
+                return refused
+            nonce = content["nonce"]
         if form["grant_type"] == "refresh_token" and self.refresh_fails:
             return httpx.Response(400, json={"error": "invalid_grant"})
         self.issued += 1
+        id_token = id_jwt(iss=issuer_of(request), aud=OPERATOR_CLIENT, nonce=nonce, n=self.issued)
         return httpx.Response(
             200,
             json={
                 "access_token": jwt(self.issued, **self.claims),
                 "refresh_token": f"refresh-{self.issued}",
+                "id_token": id_token,
                 "expires_in": self.expires_in,
             },
         )
@@ -87,7 +103,7 @@ def session(provider, retry_s=0.01, **settings):
 
 async def test_sign_in_shows_user_factory_and_company():
     s = session(Provider(ifric_factory_id="urn:f", ifric_company_id="urn:c"))
-    status = (await s.connect("op", PASSWORD)).status()
+    status = (await sign_in(s, "op")).status()
     await s.close()
     assert status["valid"] is True
     assert status["user"] == {"username": "op", "name": "Op Erator", "email": "op@example.org"}
@@ -95,37 +111,31 @@ async def test_sign_in_shows_user_factory_and_company():
     assert 0 < status["token_expires_in_s"] <= 300
 
 
-async def test_sign_in_uses_the_configured_realm_and_client():
+async def test_sign_in_uses_the_configured_realm_and_the_operator_client():
     provider = Provider()
     s = session(provider, keycloak_realm="other", keycloak_client_id="my-client")
-    await s.connect("op", PASSWORD)
+    await sign_in(s, "op")
     await s.close()
     path, form = provider.calls[0]
     assert path == "/auth/realms/other/protocol/openid-connect/token"
-    assert form["client_id"] == "my-client"
+    assert form["grant_type"] == "authorization_code"
+    assert (form["client_id"], form["client_secret"]) == (OPERATOR_CLIENT, OPERATOR_SECRET)
 
 
 async def test_configured_factory_is_the_fallback():
     s = session(Provider(), factory_id="urn:configured")
-    assert (await s.connect("op", PASSWORD)).status()["factory_id"] == "urn:configured"
+    assert (await sign_in(s, "op")).status()["factory_id"] == "urn:configured"
     await s.close()
-
-
-async def test_wrong_credentials_are_unauthorized():
-    s = session(Provider())
-    with pytest.raises(Refused) as refused:
-        await s.connect("op", "wrong")
-    assert (refused.value.kind, refused.value.http_status) == ("unauthorized", 401)
-    assert s.status()["valid"] is False
-    assert s.count == 0
 
 
 async def test_unreachable_provider_is_unavailable():
     provider = Provider()
     provider.down = True
-    with pytest.raises(Refused) as refused:
-        await session(provider).connect("op", PASSWORD)
-    assert (refused.value.kind, refused.value.http_status) == ("unavailable", 503)
+    s = session(provider)
+    with pytest.raises(SignInFailed) as refused:
+        await sign_in(s, "op")
+    assert refused.value.kind == "unavailable"
+    assert s.count == 0
 
 
 async def test_turned_off_without_an_address():
@@ -133,7 +143,7 @@ async def test_turned_off_without_an_address():
     assert s.config() == {"enabled": False, "provider": "Keycloak"}
     assert s.status()["valid"] is False
     with pytest.raises(Refused) as refused:
-        await s.connect("op", PASSWORD)
+        await sign_in(s, "op")
     assert refused.value.kind == "conflict"
 
 
@@ -161,7 +171,7 @@ async def test_token_is_refreshed_beyond_its_life():
     # A token this short is refreshed about a second after it is issued.
     provider = Provider(expires_in=61)
     s = session(provider)
-    op = await s.connect("op", PASSWORD)
+    op = await sign_in(s, "op")
     first = op.token()
     await until(lambda: op.token() != first)
     assert token_claims(op.token())["n"] > token_claims(first)["n"]
@@ -173,7 +183,7 @@ async def test_token_is_refreshed_beyond_its_life():
 async def test_a_passing_failure_keeps_the_session():
     provider = Provider(expires_in=61)
     s = session(provider)
-    op = await s.connect("op", PASSWORD)
+    op = await sign_in(s, "op")
     provider.refresh_fails = True
     refreshes = lambda: sum(form.get("grant_type") == "refresh_token" for _, form in provider.calls)  # noqa: E731
     await until(lambda: refreshes() >= 2)
@@ -189,7 +199,7 @@ async def test_five_failed_refreshes_end_the_session(caplog):
     provider = Provider(expires_in=61)
     provider.refresh_fails = True
     s = session(provider)
-    op = await s.connect("op", PASSWORD)
+    op = await sign_in(s, "op")
     with caplog.at_level(logging.WARNING):
         await until(lambda: op.token() is None, within=5)
     assert sum(form.get("grant_type") == "refresh_token" for _, form in provider.calls) == 5
@@ -202,7 +212,7 @@ async def test_five_failed_refreshes_end_the_session(caplog):
 async def test_an_expired_token_is_not_used():
     clock = Clock()
     s = clocked(Provider(expires_in=300), clock)
-    op = await s.connect("op", PASSWORD)
+    op = await sign_in(s, "op")
     assert op.token()
     assert s.resolve(op.id) is op
     clock.now += 301
@@ -215,7 +225,7 @@ async def test_an_expired_token_is_not_used():
 async def test_sign_out_tells_the_provider():
     provider = Provider()
     s = session(provider)
-    op = await s.connect("op", PASSWORD)
+    op = await sign_in(s, "op")
     await s.logout(op)
     path, form = provider.calls[-1]
     assert path.endswith("/logout")
@@ -226,7 +236,7 @@ async def test_sign_out_tells_the_provider():
 async def test_sign_out_ends_the_session_when_the_provider_is_down():
     provider = Provider()
     s = session(provider)
-    op = await s.connect("op", PASSWORD)
+    op = await sign_in(s, "op")
     provider.down = True
     await s.logout(op)
     assert op.status()["valid"] is False
@@ -245,7 +255,7 @@ async def test_steps_after_sign_in_run_and_cannot_stop_it(caplog):
 
     s.on_sign_in += [bad, good]
     with caplog.at_level(logging.ERROR):
-        status = (await s.connect("op", PASSWORD)).status()
+        status = (await sign_in(s, "op")).status()
     await s.close()
     assert status["valid"] is True
     assert ran == ["good"]
@@ -253,32 +263,30 @@ async def test_steps_after_sign_in_run_and_cannot_stop_it(caplog):
 
 
 def test_api_and_nothing_secret_in_responses_or_logs(caplog):
-    """Two operators sign in, their tokens are refreshed, and they sign out: no body and no log line holds a password,
-    a token or a session's identifier; only the sign-in's cookie holds the identifier."""
+    """Two operators sign in, their tokens are refreshed, and they sign out: no body, redirect or backend log line
+    holds a token, a code, a verifier, the client's secret or a session's identifier; only the sign-in's cookie holds
+    the identifier, and only the sign-out's end-session address the ID token."""
     realm = Realm(expires_in=61)
     s = make_settings(keycloak_url=URL, keycloak_client_id="scorpio", llm_provider="scripted", log_level="DEBUG")
     app = create_app(s, session=KeycloakSession(s, transport=httpx.MockTransport(realm)))
-    bodies, secrets = [], ["alice-pw", "bob-pw", "wrong-password"]
+    bodies, secrets = [], [OPERATOR_SECRET]
     with caplog.at_level(logging.DEBUG), TestClient(app) as client:
         assert client.get("/api/auth/config").json() == {"enabled": True, "provider": "Keycloak"}
         assert client.get("/api/auth/status").json()["valid"] is False
-        refused = client.post(
-            "/api/auth/connect", json={"username": "alice", "password": "wrong-password"}, headers=HEADER
-        )
-        assert (refused.status_code, refused.json()["error"]["kind"]) == (401, "unauthorized")
-        assert "set-cookie" not in refused.headers
-        bodies.append(refused.text)
+        refused = api_sign_in(client, "nobody-known")
+        assert refused.headers["location"] == "/?signin_error=failed"
+        bodies += [refused.text, refused.headers["location"]]
         cookies = {}
         for name in ("alice", "bob"):
             client.cookies.clear()
-            signed_in = client.post(
-                "/api/auth/connect", json={"username": name, "password": f"{name}-pw"}, headers=HEADER
-            )
-            assert signed_in.status_code == 200
+            signed_in = api_sign_in(client, name)
+            assert signed_in.status_code == 302
             cookies[name] = signed_in.cookies["xana_session"]
             assert cookies[name] not in signed_in.text
-            bodies += [signed_in.text, client.get("/api/auth/status").text]
+            bodies += [signed_in.text, signed_in.headers["location"], client.get("/api/auth/status").text]
             assert client.get("/api/auth/status").json()["user"]["username"] == name
+        secrets += [form["code"] for _, form in realm.calls if form.get("grant_type") == "authorization_code"]
+        secrets += [form["code_verifier"] for _, form in realm.calls if "code_verifier" in form]
         sessions = {name: app.state.session.resolve(cookie) for name, cookie in cookies.items()}
         first = {name: session.token() for name, session in sessions.items()}
         deadline = time.monotonic() + 5
@@ -288,20 +296,26 @@ def test_api_and_nothing_secret_in_responses_or_logs(caplog):
         assert realm.refreshes("alice") and realm.refreshes("bob")
         secrets += [*first.values(), *(session.token() for session in sessions.values()), *cookies.values()]
         secrets += list(realm.owners)  # every refresh token
-        for cookie in cookies.values():
+        for name, cookie in cookies.items():
             client.cookies.clear()
             client.cookies.set("xana_session", cookie)
             bodies.append(client.get("/api/auth/status").text)
             bodies.append(client.get("/api/diagnostics").text)
+            id_token = sessions[name]._tokens.id_token
             signed_out = client.post("/api/auth/logout", headers=HEADER)
-            assert signed_out.status_code == 204
-            bodies.append(signed_out.text)
+            assert signed_out.status_code == 200
+            # The one token a response holds: the session's ID token, for the provider's end-session page.
+            end_session = signed_out.json()["end_session_url"]
+            assert end_session.startswith(URL) and query(end_session)["id_token_hint"] == id_token
+            bodies.append(end_session.replace(id_token, ""))
             client.cookies.set("xana_session", cookie)
             assert client.get("/api/auth/status").json()["valid"] is False
             gone = client.get("/api/agent/runs")
             assert gone.status_code == 401
             bodies.append(gone.text)
-    everything = "\n".join(bodies) + caplog.text
+    # The test client's own log lines show the addresses it asked, the code too: they are no line of the backend's.
+    backend_lines = [r.getMessage() for r in caplog.records if "http://testserver" not in r.getMessage()]
+    everything = "\n".join(bodies + backend_lines)
     for secret in secrets:
         assert secret not in everything
 
@@ -312,7 +326,7 @@ def test_a_restart_has_no_session():
     with TestClient(
         create_app(settings, session=KeycloakSession(settings, transport=httpx.MockTransport(provider)))
     ) as c:
-        c.post("/api/auth/connect", json={"username": "op", "password": PASSWORD}, headers=HEADER)
+        api_sign_in(c, "op")
         assert c.get("/api/auth/status").json()["valid"] is True
         cookie = c.cookies["xana_session"]
     restarted = create_app(settings, session=KeycloakSession(settings, transport=httpx.MockTransport(provider)))
@@ -325,7 +339,8 @@ def test_a_restart_has_no_session():
 def test_turned_off_api():
     with TestClient(create_app(make_settings(llm_provider="scripted"))) as client:
         assert client.get("/api/auth/config").json()["enabled"] is False
-        assert client.post("/api/auth/connect", json={"username": "a", "password": "b"}).status_code == 409
+        assert client.get("/api/auth/login", follow_redirects=False).status_code == 409
+        assert client.get("/api/auth/callback", params={"code": "c", "state": "s"}).status_code == 409
 
 
 class Broker:
@@ -422,22 +437,22 @@ UNEXPECTED = [
 
 
 @pytest.mark.parametrize("answer", UNEXPECTED)
-async def test_an_unexpected_sign_in_answer_is_unavailable_and_keeps_the_session(answer):
-    provider = Answering(answer, grant="password")
+async def test_an_unexpected_sign_in_answer_fails_and_keeps_the_session(answer):
+    provider = Answering(answer, grant="authorization_code")
     s = session(provider)
-    with pytest.raises(Refused) as refused:
-        await s.connect("op", PASSWORD)
-    assert (refused.value.kind, refused.value.http_status) == ("unavailable", 503)
+    with pytest.raises(SignInFailed) as refused:
+        await sign_in(s, "op")
+    assert refused.value.kind == "failed"
     assert s.status()["valid"] is False
 
     good = Provider()
     s = session(good)
-    op = await s.connect("op", PASSWORD)
+    op = await sign_in(s, "op")
     token = op.token()
     task = op._task
     s._transport = httpx.MockTransport(provider)
-    with pytest.raises(Refused):
-        await s.connect("op", PASSWORD, replacing=op.id)
+    with pytest.raises(SignInFailed):
+        await sign_in(s, "op", replacing=op.id)
     assert op.token() == token and s.resolve(op.id) is op
     assert op._task is task and not task.done()
     assert s.count == 1
@@ -448,7 +463,7 @@ async def test_an_unexpected_sign_in_answer_is_unavailable_and_keeps_the_session
 async def test_unexpected_refresh_answers_count_as_failures(answer, caplog):
     provider = Answering(answer, expires_in=61)
     s = session(provider)
-    op = await s.connect("op", PASSWORD)
+    op = await sign_in(s, "op")
     secret = op.token()
     with caplog.at_level(logging.WARNING):
         await until(lambda: op.token() is None, within=4)
@@ -463,7 +478,7 @@ async def test_unexpected_refresh_answers_count_as_failures(answer, caplog):
 async def test_sign_out_and_close_work_after_a_failed_refresh():
     provider = Answering(UNEXPECTED[0], expires_in=61)
     s = session(provider)
-    op = await s.connect("op", PASSWORD)
+    op = await sign_in(s, "op")
     await until(lambda: len([c for c in provider.calls if c[1].get("grant_type") == "refresh_token"]) >= 1, within=4)
     await s.logout(op)
     assert op.status()["valid"] is False
@@ -499,7 +514,7 @@ def test_a_token_whose_claims_are_not_an_object_has_none(payload):
 
 async def test_claims_of_the_wrong_type_are_not_shown():
     s = session(Provider(ifric_factory_id=["f"], ifric_company_id={"a": 1}))
-    status = (await s.connect("op", PASSWORD)).status()
+    status = (await sign_in(s, "op")).status()
     await s.close()
     assert status["factory_id"] is None
     assert status["company_id"] is None
@@ -539,7 +554,7 @@ async def test_two_sign_ins_at_once_keep_one_refresh_loop_each():
     provider = Slow(expires_in=300)
     s = slow_session(provider)
     before = {t for t in asyncio.all_tasks()}
-    both = asyncio.gather(s.connect("op", PASSWORD), s.connect("op", PASSWORD))
+    both = asyncio.gather(sign_in(s, "op"), sign_in(s, "op"))
     await until(lambda: provider.waiting >= 2)
     provider.gate.set()
     first, second = await both
@@ -555,9 +570,9 @@ async def test_a_sign_out_during_anothers_sign_in_leaves_the_new_session():
     provider = Slow(expires_in=300)
     s = slow_session(provider)
     provider.gate.set()
-    earlier = await s.connect("op", PASSWORD)
+    earlier = await sign_in(s, "op")
     provider.gate.clear()
-    signing_in = asyncio.create_task(s.connect("op", PASSWORD))
+    signing_in = asyncio.create_task(sign_in(s, "op"))
     await until(lambda: provider.waiting >= 2)
     signing_out = asyncio.create_task(s.logout(earlier))
     await asyncio.sleep(0.01)
@@ -573,7 +588,7 @@ async def test_a_refresh_cannot_bring_back_a_signed_out_session():
     provider = Slow(expires_in=61)
     s = slow_session(provider)
     provider.gate.set()
-    op = await s.connect("op", PASSWORD)
+    op = await sign_in(s, "op")
     provider.gate.clear()
     await until(lambda: provider.waiting >= 2, within=4)
     signing_out = asyncio.create_task(s.logout(op))
@@ -587,8 +602,8 @@ async def test_a_refresh_cannot_bring_back_a_signed_out_session():
 async def test_a_replaced_session_is_ended_at_the_provider():
     provider = Provider()
     s = session(provider)
-    first = await s.connect("op", PASSWORD)
-    second = await s.connect("op", PASSWORD, replacing=first.id)
+    first = await sign_in(s, "op")
+    second = await sign_in(s, "op", replacing=first.id)
     assert second.token() == jwt(2)
     await s.close()
     ended = [form["refresh_token"] for path, form in provider.calls if path.endswith("/logout")]
@@ -598,9 +613,9 @@ async def test_a_replaced_session_is_ended_at_the_provider():
 async def test_a_failed_sign_in_does_not_end_the_session_at_the_provider():
     provider = Provider()
     s = session(provider)
-    op = await s.connect("op", PASSWORD)
-    with pytest.raises(Refused):
-        await s.connect("op", "wrong", replacing=op.id)
+    op = await sign_in(s, "op")
+    with pytest.raises(SignInFailed):
+        await sign_in(s, "op", replacing=op.id, challenge="not-the-challenge")
     assert op.status()["valid"] is True
     await s.close()
     assert not [c for c in provider.calls if c[0].endswith("/logout")]
@@ -610,46 +625,27 @@ async def test_a_failed_sign_in_does_not_end_the_session_at_the_provider():
 
 
 @pytest.mark.parametrize(
-    ("status", "body", "kind", "message"),
+    ("status", "body", "kind"),
     [
-        (401, {"error": "invalid_grant"}, "unauthorized", "not correct"),
-        (400, {"error": "invalid_grant"}, "unauthorized", "not correct"),
-        (401, None, "unauthorized", "not correct"),
-        (400, {"error": "unauthorized_client"}, "unavailable", "unauthorized_client"),
-        (401, {"error": "invalid_client"}, "unavailable", "invalid_client"),
-        (400, None, "unavailable", "HTTP 400"),
-        # Disabled: Keycloak says so whatever the password, so telling it apart would tell who exists.
-        (400, {"error": "invalid_grant", "error_description": "Account disabled"}, "unauthorized", "not correct"),
-        (
-            401,
-            {"error": "invalid_grant", "error_description": "Invalid user credentials"},
-            "unauthorized",
-            "not correct",
-        ),
-        # Only a 400 invalid_grant with exactly this description is a pending password change.
-        (
-            401,
-            {"error": "invalid_grant", "error_description": "Account is not fully set up"},
-            "unauthorized",
-            "not correct",
-        ),
-        (
-            400,
-            {"error": "invalid_request", "error_description": "Account is not fully set up"},
-            "unavailable",
-            "invalid_request",
-        ),
+        (400, {"error": "invalid_grant", "error_description": "Code not valid"}, "failed"),
+        (401, {"error": "invalid_client", "error_description": "Invalid client credentials"}, "failed"),
+        (400, {"error": "unauthorized_client"}, "failed"),
+        (400, None, "failed"),
+        (500, None, "unavailable"),
+        (503, {"error": "temporarily_unavailable", "error_description": "Down for maintenance"}, "unavailable"),
     ],
 )
-async def test_refusals_tell_credentials_from_the_client(status, body, kind, message):
+async def test_refusals_of_the_exchange_name_no_description(status, body, kind, caplog):
     def answer():
-        return httpx.Response(status, json=body) if body else httpx.Response(status, text="no")
+        return httpx.Response(status, json=body) if body else httpx.Response(status, text="<b>no</b>")
 
-    s = session(Answering(answer, grant="password"))
-    with pytest.raises(Refused) as refused:
-        await s.connect("op", PASSWORD)
+    s = session(Answering(answer, grant="authorization_code"))
+    with caplog.at_level(logging.DEBUG), pytest.raises(SignInFailed) as refused:
+        await sign_in(s, "op")
     assert refused.value.kind == kind
-    assert message in str(refused.value)
+    description = (body or {}).get("error_description")
+    assert not description or description not in str(refused.value) + caplog.text
+    assert s.count == 0
 
 
 def test_retries_last_for_most_of_the_refresh_margin():
@@ -666,7 +662,7 @@ async def test_the_operators_roles_on_the_platforms_client():
         keycloak_client_id="scorpio",
     )
     assert s.client_roles() == []
-    op = await s.connect("op", PASSWORD)
+    op = await sign_in(s, "op")
     assert s.client_id == "scorpio" and op.client_roles() == ["Factory-Admin"]
     with acting_as(op):
         assert s.client_roles() == ["Factory-Admin"]
@@ -682,7 +678,7 @@ async def test_the_operators_roles_on_the_platforms_client():
 )
 async def test_no_roles_without_them_on_the_client(access):
     s = session(Provider(**({"resource_access": access} if access is not None else {})))
-    op = await s.connect("op", PASSWORD)
+    op = await sign_in(s, "op")
     assert op.client_roles() == []
     await s.close()
 
@@ -694,7 +690,7 @@ async def test_no_roles_without_them_on_the_client(access):
 async def test_the_session_says_whether_the_operator_may_read_the_data(roles, may):
     s = session(Provider(resource_access={"scorpio": {"roles": roles}}), keycloak_client_id="scorpio")
     assert s.status()["may_read_data"] is None  # nobody signed in
-    status = (await s.connect("op", PASSWORD)).status()
+    status = (await sign_in(s, "op")).status()
     await s.close()
     assert status["may_read_data"] is may
     assert status["read_role"] == "Factory-Admin or Factory-Reader on client scorpio"
@@ -715,7 +711,7 @@ async def test_the_session_says_whether_the_operator_may_read_the_data(roles, ma
 async def test_the_session_says_whether_the_operator_may_change_the_data(claims, reads, writes):
     s = session(Provider(**claims), keycloak_client_id="scorpio")
     assert s.may_write_data() is False  # nobody signed in
-    op = await s.connect("op", PASSWORD)
+    op = await sign_in(s, "op")
     status = op.status()
     assert (status["may_read_data"], status["may_write_data"], op.may_write_data()) == (reads, writes, writes)
     assert status["write_role"] == "Factory-Admin on client scorpio"
@@ -726,7 +722,7 @@ async def test_the_data_rights_of_the_signed_in_operator():
     provider = Provider(sub="operator-1", resource_access={"scorpio": {"roles": ["Factory-Reader"]}})
     s = session(provider, keycloak_client_id="scorpio")
     assert s.data_rights() is None
-    op = await s.connect("op", PASSWORD)
+    op = await sign_in(s, "op")
     assert op.data_rights() == {
         "operator": "operator-1",
         "read": True,
@@ -742,7 +738,7 @@ async def test_the_data_rights_of_the_signed_in_operator():
 
 async def test_a_tenant_superuser_may_manage_users():
     s = session(Provider(realm_access={"roles": ["Tenant-Admin"]}), keycloak_client_id="scorpio")
-    op = await s.connect("op", PASSWORD)
+    op = await sign_in(s, "op")
     status, may = op.status(), op.may_manage_users()
     await s.close()
     assert may is True
@@ -752,7 +748,7 @@ async def test_a_tenant_superuser_may_manage_users():
 async def test_the_role_on_a_client_does_not_count():
     claims = {"resource_access": {"scorpio": {"roles": ["Tenant-Admin", "Factory-Admin"]}}}
     s = session(Provider(**claims), keycloak_client_id="scorpio")
-    op = await s.connect("op", PASSWORD)
+    op = await sign_in(s, "op")
     status, may = op.status(), op.may_manage_users()
     await s.close()
     assert may is False and status["may_manage_users"] is False
@@ -760,7 +756,7 @@ async def test_the_role_on_a_client_does_not_count():
 
 async def test_the_superuser_role_gives_no_data_rights():
     s = session(Provider(realm_access={"roles": ["Tenant-Admin"]}), keycloak_client_id="scorpio")
-    status = (await s.connect("op", PASSWORD)).status()
+    status = (await sign_in(s, "op")).status()
     await s.close()
     assert status["may_manage_users"] is True
     assert (status["may_read_data"], status["may_write_data"]) == (False, False)
@@ -768,7 +764,7 @@ async def test_the_superuser_role_gives_no_data_rights():
 
 async def test_the_configured_superuser_role_is_used():
     s = session(Provider(realm_access={"roles": ["Tenant-Admin"]}), tenant_admin_role="Factory-Superuser")
-    status = (await s.connect("op", PASSWORD)).status()
+    status = (await sign_in(s, "op")).status()
     await s.close()
     assert (status["may_manage_users"], status["manage_users_role"]) == (False, "realm role Factory-Superuser")
 
@@ -776,95 +772,7 @@ async def test_the_configured_superuser_role_is_used():
 async def test_without_a_signed_in_operator_nobody_may_manage_users():
     s = session(Provider(realm_access={"roles": ["Tenant-Admin"]}))
     assert (s.status()["may_manage_users"], s.status()["manage_users_role"]) == (False, "realm role Tenant-Admin")
-    op = await s.connect("op", PASSWORD)
+    op = await sign_in(s, "op")
     await s.logout(op)
     assert op.may_manage_users() is False and op.status()["may_manage_users"] is False
     await s.close()
-
-
-# The first password, set on the account page (tenant-user-management, design 10) ---------------------------------
-
-NOT_SET_UP = {"error": "invalid_grant", "error_description": "Account is not fully set up"}
-PENDING_MESSAGE = (
-    "Your account is not fully set up: set your own password on the identity provider's account page first, "
-    "then sign in here with it."
-)
-
-
-class PendingChange(Provider):
-    """Keycloak with a pending UPDATE_PASSWORD: the correct temporary password gets 400 "Account is not fully set
-    up", a wrong one 401 "Invalid user credentials", and after the change on the account page the new one a token."""
-
-    def __init__(self, **kwargs):
-        super().__init__(**kwargs)
-        self.changed = False
-
-    def __call__(self, request):
-        form = dict(pair.split("=", 1) for pair in request.content.decode().split("&"))
-        if form.get("grant_type") == "password" and not self.changed:
-            self.calls.append((request.url.path, form))
-            if form["password"] == PASSWORD:
-                return httpx.Response(400, json=NOT_SET_UP)
-            return httpx.Response(401, json={"error": "invalid_grant", "error_description": "Invalid user credentials"})
-        return super().__call__(request)
-
-
-async def test_the_temporary_password_is_refused_with_the_account_page():
-    s = session(PendingChange(), keycloak_realm="iff")
-    with pytest.raises(Refused) as refused:
-        await s.connect("anna", PASSWORD)
-    assert (refused.value.kind, refused.value.http_status) == ("unauthorized", 401)
-    assert refused.value.message == PENDING_MESSAGE
-    assert refused.value.details == {
-        "reason": "password_change_pending",
-        "account_url": "http://keycloak.test/auth/realms/iff/account",
-    }
-    assert s.count == 0
-
-
-async def test_a_wrong_password_while_the_change_is_pending_is_only_wrong():
-    s = session(PendingChange())
-    with pytest.raises(Refused) as refused:
-        await s.connect("anna", "wrong")
-    assert refused.value.message == "The username or password is not correct."
-    assert refused.value.details is None
-
-
-async def test_the_own_password_signs_in_after_the_change():
-    provider = PendingChange()
-    s = session(provider)
-    with pytest.raises(Refused):
-        await s.connect("anna", PASSWORD)
-    provider.changed = True  # set on the account page
-    assert (await s.connect("anna", PASSWORD)).status()["valid"] is True
-    await s.close()
-
-
-async def test_the_refusal_gives_the_address_browsers_reach():
-    s = session(
-        PendingChange(),
-        keycloak_url="http://keycloak:8080",
-        keycloak_account_url="http://localhost:8081/realms/iff/account",
-    )
-    with pytest.raises(Refused) as refused:
-        await s.connect("anna", PASSWORD)
-    assert refused.value.details["account_url"] == "http://localhost:8081/realms/iff/account"
-
-
-def test_the_api_refuses_the_temporary_password_without_a_session_and_names_the_page(caplog):
-    s = make_settings(keycloak_url=URL, llm_provider="scripted", log_level="DEBUG")
-    app = create_app(s, session=KeycloakSession(s, transport=httpx.MockTransport(PendingChange())))
-    with caplog.at_level(logging.DEBUG), TestClient(app) as client:
-        refused = client.post("/api/auth/connect", json={"username": "anna", "password": PASSWORD}, headers=HEADER)
-        wrong = client.post("/api/auth/connect", json={"username": "anna", "password": "wrong"}, headers=HEADER)
-        assert client.get("/api/auth/status").json()["valid"] is False
-    assert refused.status_code == 401
-    assert refused.json()["error"] == {
-        "kind": "unauthorized",
-        "message": PENDING_MESSAGE,
-        "details": {"reason": "password_change_pending", "account_url": f"{URL}/realms/iff/account"},
-    }
-    assert "set-cookie" not in refused.headers
-    assert wrong.status_code == 401
-    assert wrong.json()["error"] == {"kind": "unauthorized", "message": "The username or password is not correct."}
-    assert PASSWORD not in refused.text + wrong.text + caplog.text
