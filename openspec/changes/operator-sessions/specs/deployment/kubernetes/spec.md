@@ -35,3 +35,37 @@ The default environment SHALL set `SESSION_IDLE_TIMEOUT_S` (`sessionIdleTimeoutS
 #### Scenario: Changed
 - **WHEN** an environment file sets `sessionIdleTimeoutS: 3600`
 - **THEN** the backend's ConfigMap sets `SESSION_IDLE_TIMEOUT_S=3600`
+
+### Requirement: The operator client in the chart
+The chart SHALL pass `KEYCLOAK_OPERATOR_CLIENT_ID` (`keycloakOperatorClientId`, default `xana-operator`) and `KEYCLOAK_OPERATOR_CLIENT_SECRET`, read when not given from the Secret `keycloak-client-secret-xana-operator` (key `CLIENT_SECRET`) in the platform namespace. With sign-in on, a render without the secret SHALL stop with the backend's message; with sign-in off, neither SHALL be passed.
+
+#### Scenario: Platform with the client
+- **WHEN** the chart is applied with `keycloakUrl` set, `ingressHost` `xana.local` without a TLS Secret, and `keycloak-client-secret-xana-operator` in the platform namespace
+- **THEN** the backend's Secret holds `KEYCLOAK_OPERATOR_CLIENT_SECRET`, its ConfigMap sets `KEYCLOAK_OPERATOR_CLIENT_ID=xana-operator` and `PUBLIC_URL=http://xana.local`, and the secret is in no ConfigMap
+
+#### Scenario: Platform without the client
+- **WHEN** the chart is applied with `keycloakUrl` set, and neither `keycloakOperatorClientSecret` is given nor the Secret found
+- **THEN** the render stops with "KEYCLOAK_OPERATOR_CLIENT_SECRET is required when KEYCLOAK_URL is set"
+
+#### Scenario: Sign-in off
+- **WHEN** the chart is applied with `keycloakUrl` empty, on a platform with `keycloak-client-secret-xana-operator`
+- **THEN** the apply succeeds, and neither the client's ID, its secret nor `PUBLIC_URL` is set
+
+#### Scenario: Without a cluster
+- **WHEN** `helmfile -e default template` runs with `KUBECONFIG=/dev/null` and sign-in on
+- **THEN** it renders, noting that the client's secret is read when deploying
+
+### Requirement: XANA's address in the chart
+`PUBLIC_URL` SHALL be `publicUrl` when it is set, and otherwise `https://<ingressHost>` with a TLS Secret and `http://<ingressHost>` without. `KEYCLOAK_PUBLIC_URL` SHALL be passed from `keycloakPublicUrl` when it is set. With sign-in on, a render without `PUBLIC_URL` SHALL stop with the backend's message; with sign-in off, `PUBLIC_URL` SHALL NOT be passed.
+
+#### Scenario: With TLS
+- **WHEN** the Ingress has a host `xana.example.org` and a TLS Secret
+- **THEN** the ConfigMap sets `PUBLIC_URL=https://xana.example.org`
+
+#### Scenario: Given
+- **WHEN** `publicUrl` is `https://xana.example.org/`
+- **THEN** the ConfigMap sets `PUBLIC_URL` to it, whatever the Ingress
+
+#### Scenario: No address for XANA
+- **WHEN** the chart is applied with `keycloakUrl` set, no `publicUrl` and no `ingressHost`
+- **THEN** the render stops with "PUBLIC_URL is required when KEYCLOAK_URL is set"

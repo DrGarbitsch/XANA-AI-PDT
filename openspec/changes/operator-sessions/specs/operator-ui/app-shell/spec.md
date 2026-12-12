@@ -3,19 +3,27 @@
 ## MODIFIED Requirements
 
 ### Requirement: Sign-in when authentication is enabled
-When the data source reports that authentication is enabled and this browser has no valid session, the UI SHALL show a sign-in screen instead of the application, naming the identity provider it signs in to.
+When the data source reports that authentication is enabled and this browser has no valid session, the UI SHALL show a sign-in screen instead of the application, naming the identity provider it signs in to, with one *Sign in* button that takes the browser to the identity provider's sign-in page, carrying the requested screen as `return_to`. The UI SHALL NOT ask for a username or password itself. The screen SHALL say why the operator sees it when there is a reason: the identity provider did not sign them in, the sign-in ran out or was started elsewhere, the provider could not be reached, the sign-in failed otherwise, the session ended by a limit, or the operator signed out. An unknown reason SHALL be shown as a failed sign-in, never as the text the address carries.
 
 #### Scenario: No session
 - **WHEN** authentication is enabled and no session exists
-- **THEN** the sign-in screen is shown with username and password fields and no application navigation
+- **THEN** the sign-in screen is shown with a *Sign in* button, without username or password fields, and without application navigation
+
+#### Scenario: Sign in
+- **WHEN** the operator on `/explorer?type=Machine` chooses *Sign in*
+- **THEN** the browser goes to `/api/auth/login?return_to=%2Fexplorer%3Ftype%3DMachine`
 
 #### Scenario: Successful sign-in
-- **WHEN** the operator submits valid credentials
+- **WHEN** the operator has signed in at the identity provider
 - **THEN** the application opens on the screen that was requested
 
 #### Scenario: Failed sign-in
-- **WHEN** the operator submits invalid credentials or the identity provider cannot be reached
-- **THEN** the sign-in screen stays open and shows a message that distinguishes wrong credentials from an unreachable provider
+- **WHEN** the browser lands on XANA with `signin_error` `denied`, `state`, `unavailable` or `failed`
+- **THEN** the sign-in screen says, respectively, "The identity provider did not sign you in. Sign in again, or ask your administrator for access.", "The sign-in took too long or was started in another window. Sign in again.", "The identity provider could not be reached. Try again in a moment." or "The sign-in could not be completed. Sign in again; if it keeps failing, ask your administrator.", and the `signin_error` is removed from the address
+
+#### Scenario: An unknown reason
+- **WHEN** the browser lands on XANA with `signin_error=<script>alert(1)</script>`
+- **THEN** the sign-in screen says "The sign-in could not be completed. Sign in again; if it keeps failing, ask your administrator.", and nothing of the given text
 
 #### Scenario: Authentication disabled
 - **WHEN** the data source reports that authentication is disabled
@@ -24,6 +32,10 @@ When the data source reports that authentication is enabled and this browser has
 #### Scenario: Another browser
 - **WHEN** an operator is signed in in one browser, and the UI is opened in another browser
 - **THEN** the other browser shows the sign-in screen, and nothing of the first operator's session
+
+#### Scenario: Without a backend
+- **WHEN** the UI runs on the mock data source with authentication enabled, and the operator chooses *Sign in*
+- **THEN** the mock signs the operator in without leaving the UI, as the identity provider would
 
 ### Requirement: Session expiry
 The UI SHALL re-check the session periodically and return to the sign-in screen when the session is no longer valid, and also as soon as any request of the UI is refused because there is no valid session.
@@ -41,11 +53,15 @@ The UI SHALL re-check the session periodically and return to the sign-in screen 
 - **THEN** the sign-in screen says so, naming the time, for example "Your session ended after 8 hours without activity. Sign in again." or "Your session ended 24 hours after you signed in. Sign in again."
 
 ### Requirement: Sign-out
-The UI SHALL let the operator sign out from the user menu, which ends the session of this browser only.
+The UI SHALL let the operator sign out from the user menu, which ends the session of this browser only, and then SHALL take the browser to the identity provider's end-session address the backend gave, so that the provider's own session ends too. Back on XANA, the sign-in screen SHALL say "You signed out.".
 
 #### Scenario: Sign out
 - **WHEN** the operator chooses sign-out
-- **THEN** the session is ended and the sign-in screen is shown
+- **THEN** the session is ended, the browser goes to the identity provider's end-session address, and back on XANA the sign-in screen says "You signed out."
+
+#### Scenario: Without an end-session address
+- **WHEN** the backend gives no end-session address, as on the mock data source
+- **THEN** the sign-in screen is shown at once, saying "You signed out."
 
 #### Scenario: Other browsers stay signed in
 - **WHEN** an operator signs out in one browser, while another operator works in a second browser

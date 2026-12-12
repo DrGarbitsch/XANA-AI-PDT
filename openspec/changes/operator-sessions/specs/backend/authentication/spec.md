@@ -3,19 +3,31 @@
 ## MODIFIED Requirements
 
 ### Requirement: Sign-in
-An operator SHALL be able to sign in with a username and password, which the backend exchanges for tokens at the identity provider. A successful sign-in SHALL start a session for that operator only, given to their browser as a session cookie, and SHALL NOT change any other operator's session.
+An operator SHALL sign in at the identity provider's own sign-in page, through the OpenID Connect authorization code flow with PKCE (`S256`), on the dedicated confidential client `KEYCLOAK_OPERATOR_CLIENT_ID` (default `xana-operator`); the backend SHALL NOT take a username or password itself. Starting the sign-in (`GET /api/auth/login`) SHALL redirect the browser to the provider's authorization endpoint with a fresh `state`, `nonce` and PKCE challenge, the redirect address `<PUBLIC_URL>/api/auth/callback` and the scope `openid` only, never `offline_access`. On the return, the backend SHALL exchange the code, with the PKCE verifier and the client's secret, for tokens at the provider's token endpoint, and SHALL start a session for that operator only, given to their browser as a session cookie, as every sign-in does: the steps after sign-in run, the limit on sessions holds, and the limits on a session's life count from it. It SHALL NOT change any other operator's session.
+
+#### Scenario: The redirect to the identity provider
+- **WHEN** a browser starts the sign-in
+- **THEN** it is redirected (302) to the provider's authorization endpoint of the configured realm with `response_type=code`, the operator client's ID, the redirect address `<PUBLIC_URL>/api/auth/callback`, `scope=openid`, a `state`, a `nonce`, a `code_challenge` and `code_challenge_method=S256`, and gets a short-lived sign-in cookie; the challenge is the base64url SHA-256 of a verifier that never leaves the backend
+
+#### Scenario: No offline access
+- **WHEN** a browser starts the sign-in
+- **THEN** the requested scope is `openid` and nothing else, so the refresh token is bound to the provider's single sign-on session, and the provider's own idle and longest session times apply to it
 
 #### Scenario: Valid credentials
-- **WHEN** an operator signs in with valid credentials
-- **THEN** the session is valid, the answer sets the session cookie, and the session shows the user, factory and company from the token
+- **WHEN** the operator signs in at the provider and the provider sends the browser back with a code and the right `state`
+- **THEN** the backend exchanges the code with the verifier and the client secret, the session is valid, the answer sets the session cookie and redirects to the screen that was requested, and the session shows the user, factory and company from the token
 
 #### Scenario: Wrong credentials
-- **WHEN** an operator signs in with wrong credentials
-- **THEN** the request is refused as `unauthorized` with status 401, no session exists, and no cookie is set
+- **WHEN** the operator enters wrong credentials on the provider's page
+- **THEN** the provider's page refuses them and counts the attempt for its brute-force protection, the browser stays there, and XANA starts no session and sees no password
+
+#### Scenario: First sign-in with a temporary password
+- **WHEN** a user whose password is temporary (required action `UPDATE_PASSWORD`) signs in
+- **THEN** the provider's page asks for a new password first, and after it is set the user lands signed in in XANA, on the screen that was requested; XANA never sees either password
 
 #### Scenario: Provider unreachable
-- **WHEN** the identity provider cannot be reached
-- **THEN** the request is refused as `unavailable` with status 503
+- **WHEN** the identity provider cannot be reached for the exchange of the code
+- **THEN** no session starts, and the browser is redirected to `/?signin_error=unavailable`
 
 #### Scenario: Factory setting
 - **WHEN** the token has no factory claim and a factory is configured
@@ -26,11 +38,11 @@ An operator SHALL be able to sign in with a username and password, which the bac
 - **THEN** both sessions are valid, A's browser still shows A, and B's shows B
 
 #### Scenario: Signing in again in the same browser
-- **WHEN** a browser that holds a session signs in again, as the same or another operator
+- **WHEN** a browser that holds a session starts a sign-in and completes it, as the same or another operator
 - **THEN** its earlier session ends, at the backend and at the provider, and only the new one is valid
 
 ### Requirement: Session stays fresh
-The backend SHALL refresh each session's token 60 seconds before it expires, as long as the session is within its limits (see "Limits on a session's life"); a session past a limit SHALL NOT be refreshed again. After 5 failed refreshes in a row, that session SHALL end; other sessions SHALL NOT be affected.
+The backend SHALL refresh each session's token, at the operator client, 60 seconds before it expires, as long as the session is within its limits (see "Limits on a session's life"); a session past a limit SHALL NOT be refreshed again. After 5 failed refreshes in a row, that session SHALL end; other sessions SHALL NOT be affected.
 
 #### Scenario: Beyond the token's life
 - **WHEN** the operator stays signed in for longer than a token lasts
@@ -40,16 +52,24 @@ The backend SHALL refresh each session's token 60 seconds before it expires, as 
 - **WHEN** a refresh fails, and a later try succeeds
 - **THEN** the session stays valid
 
+#### Scenario: The provider's session ended
+- **WHEN** the provider no longer grants a refresh, because its single sign-on session ended (its idle or longest time, or an administrator ended it)
+- **THEN** the refreshes fail, and after 5 in a row that session ends, as for any failed refresh
+
 #### Scenario: Repeated failures
 - **WHEN** 5 refreshes in a row of one session fail
 - **THEN** that session is no longer valid and no token of it is used, while the sessions of other operators stay valid
 
 ### Requirement: Sign-out
-An operator SHALL be able to sign out, which ends their own session at the backend and at the identity provider, and clears the session cookie. Other operators' sessions SHALL NOT be affected.
+An operator SHALL be able to sign out, which ends their own session at the backend and at the identity provider, and clears the session cookie. The answer SHALL give the provider's end-session address, with the session's ID token as `id_token_hint`, `post_logout_redirect_uri` `<PUBLIC_URL>/` and the operator client's ID, for the browser to go to, so that the provider's single sign-on session ends in the browser too and the next sign-in asks for the password again. Other operators' sessions SHALL NOT be affected.
 
 #### Scenario: Sign out
 - **WHEN** the operator signs out
-- **THEN** their session is no longer valid, the cookie is cleared, and the provider has been told to end it
+- **THEN** their session is no longer valid, the cookie is cleared, the provider has been told to end it, and the answer gives the end-session address
+
+#### Scenario: The provider's session ends too
+- **WHEN** the browser goes to the end-session address it was given, and then starts a sign-in
+- **THEN** the provider asks for the username and password again, and does not sign the operator straight back in
 
 #### Scenario: Provider unreachable at sign-out
 - **WHEN** the provider cannot be reached during sign-out
@@ -90,11 +110,11 @@ A session SHALL NOT survive a backend restart. Tokens and sessions SHALL be held
 - **THEN** their cookies are no longer accepted, requests are refused with 401, and each session is valid again only after that operator signs in again
 
 ### Requirement: Credentials stay secret
-Passwords, tokens and session identifiers SHALL NOT appear in logs or API responses, other than the session cookie set by the sign-in answer.
+Passwords, tokens, authorization codes, PKCE verifiers, the operator client's secret and session identifiers SHALL NOT appear in logs or API responses, other than the session cookie set at the end of the sign-in and the session's ID token as `id_token_hint` in the end-session address of the sign-out's answer, which the browser hands to the provider.
 
 #### Scenario: Full session
 - **WHEN** an operator signs in, the token is refreshed and the operator signs out
-- **THEN** no response body or log line contains the password, a token or the session identifier
+- **THEN** no response body, redirect address or log line contains a token, the code, the verifier, the client's secret or the session identifier, except the ID token in the sign-out's end-session address
 
 ### Requirement: Rights on the factory's data
 The session status SHALL say whether the operator who asks may read the factory's data (Factory-Admin or Factory-Reader) and change it (Factory-Admin), from the roles on the platform's client and in the realm, as the context broker checks them, and SHALL name the roles that may. Without a valid session it SHALL say neither.
@@ -117,6 +137,102 @@ The session status SHALL say whether the operator who asks may read the factory'
 
 ## ADDED Requirements
 
+### Requirement: The return from the identity provider
+The backend SHALL accept a return (`GET /api/auth/callback`) only for a sign-in this browser started: the sign-in cookie SHALL name a pending sign-in, at most 10 minutes old, whose `state` equals the returned one. Each pending sign-in SHALL be used at most once, whatever the outcome. Otherwise no code SHALL be exchanged and no session SHALL start.
+
+#### Scenario: State does not match
+- **WHEN** the browser returns with a `state` other than the one of its pending sign-in
+- **THEN** no code is exchanged, no session starts, and the browser is redirected to `/?signin_error=state`
+
+#### Scenario: No pending sign-in
+- **WHEN** a browser returns without the sign-in cookie, or with one that names no pending sign-in
+- **THEN** no code is exchanged, and the browser is redirected to `/?signin_error=state`
+
+#### Scenario: Expired
+- **WHEN** the browser returns more than 10 minutes after starting the sign-in
+- **THEN** no code is exchanged, and the browser is redirected to `/?signin_error=state`
+
+#### Scenario: Used twice
+- **WHEN** a return with the right `state` is replayed after the sign-in it completed, or after it failed
+- **THEN** the second return is refused with `/?signin_error=state`, and no second session starts
+
+### Requirement: The ID token's checks
+The ID token from the exchange SHALL carry the pending sign-in's `nonce`, the provider as its issuer (`KEYCLOAK_URL` or `KEYCLOAK_PUBLIC_URL`, followed by `/realms/<realm>`), and the operator client in its audience, and as `azp` when the audience names several. Otherwise no session SHALL start.
+
+#### Scenario: Nonce does not match
+- **WHEN** the ID token from the exchange carries another `nonce`, another issuer, or an audience without the operator client
+- **THEN** no session starts, and the browser is redirected to `/?signin_error=failed`
+
+### Requirement: Sign-in errors
+A failed sign-in SHALL redirect the browser to `/?signin_error=<kind>`: `denied` when the provider answered `access_denied`, `state` for no, an unknown, an expired, a used or a different `state`, `unavailable` when the provider could not be reached or failed, and `failed` for any other refusal or a token that doesn't match. The provider's own error description SHALL NOT be shown or passed on, and a session the browser held SHALL stay.
+
+#### Scenario: Access denied
+- **WHEN** the provider sends the browser back with `error=access_denied`
+- **THEN** no session starts, and the browser is redirected to `/?signin_error=denied`, without the provider's description
+
+#### Scenario: The exchange is refused
+- **WHEN** the provider refuses the exchange of the code, for example a code already used or a wrong client secret
+- **THEN** no session starts, and the browser is redirected to `/?signin_error=failed`
+
+#### Scenario: The earlier session stays on failure
+- **WHEN** a browser that holds a session starts a sign-in that fails
+- **THEN** its earlier session stays valid
+
+### Requirement: Return to the requested screen
+Starting the sign-in SHALL take an optional `return_to`, the screen to open after it, and SHALL accept only a path of XANA's own origin: one starting with a single `/`, without a backslash, a scheme, a host or control characters. Anything else SHALL be ignored, and the sign-in SHALL end on `/`.
+
+#### Scenario: A screen of XANA
+- **WHEN** the sign-in starts with `return_to=/explorer?type=Machine`
+- **THEN** after the sign-in the browser is redirected to `/explorer?type=Machine`
+
+#### Scenario: Another site
+- **WHEN** the sign-in starts with `return_to` `https://evil.example/`, `//evil.example/` or `/\evil.example`
+- **THEN** after the sign-in the browser is redirected to `/`
+
+### Requirement: Sign-in settings
+The backend SHALL read the operator client's ID `KEYCLOAK_OPERATOR_CLIENT_ID` (default `xana-operator`) and secret `KEYCLOAK_OPERATOR_CLIENT_SECRET`, and XANA's address as browsers reach it, `PUBLIC_URL`; with sign-in on, the secret and `PUBLIC_URL` SHALL be required, or the backend SHALL NOT start, naming the setting and no secret. `KEYCLOAK_CLIENT_ID` (default `scorpio`) SHALL stay the platform's client whose roles are read; no operator signs in through it.
+
+#### Scenario: Sign-in without the client's secret
+- **WHEN** `KEYCLOAK_URL` is set and `KEYCLOAK_OPERATOR_CLIENT_SECRET` is not
+- **THEN** the backend does not start, saying "KEYCLOAK_OPERATOR_CLIENT_SECRET is required when KEYCLOAK_URL is set"
+
+#### Scenario: Sign-in without XANA's address
+- **WHEN** `KEYCLOAK_URL` is set and `PUBLIC_URL` is not
+- **THEN** the backend does not start, saying "PUBLIC_URL is required when KEYCLOAK_URL is set"
+
+#### Scenario: Never shown
+- **WHEN** operators sign in and out, and the backend logs at debug level
+- **THEN** the client's secret is in no response, log line or error message
+
+### Requirement: Addresses as browsers reach them
+`KEYCLOAK_PUBLIC_URL`, the identity provider as browsers reach it, SHALL default to `KEYCLOAK_URL` and SHALL be set only with it. The browser SHALL be sent to the provider under `KEYCLOAK_PUBLIC_URL`, and the backend SHALL call it under `KEYCLOAK_URL`. `PUBLIC_URL` and `KEYCLOAK_PUBLIC_URL` SHALL be `http` or `https` addresses without a query or fragment, or the backend SHALL NOT start, naming the setting.
+
+#### Scenario: Not a web address
+- **WHEN** `PUBLIC_URL` or `KEYCLOAK_PUBLIC_URL` is `javascript:alert(1)`, or has a query
+- **THEN** the backend does not start, naming that setting
+
+#### Scenario: The provider as browsers reach it
+- **WHEN** `KEYCLOAK_URL` is `http://keycloak:8080`, an address only the backend reaches, and `KEYCLOAK_PUBLIC_URL` is `http://localhost:8081`
+- **THEN** the browser is sent to `http://localhost:8081/realms/<realm>/protocol/openid-connect/auth`, and the backend exchanges the code at `http://keycloak:8080/realms/<realm>/protocol/openid-connect/token`
+
+### Requirement: The sign-in cookie
+The sign-in cookie SHALL be HttpOnly, SameSite=Lax (so that the browser sends it on the return from the provider's site), limited to the path `/api/auth`, Secure when `PUBLIC_URL` is an `https` address, valid for at most 10 minutes, and hold only a random identifier of at least 128 bits; the `state`, `nonce` and verifier SHALL stay in the backend's memory. The return SHALL clear it, whatever its outcome.
+
+#### Scenario: Cookie attributes
+- **WHEN** a browser starts the sign-in, with `PUBLIC_URL` an `https` address
+- **THEN** the sign-in cookie is HttpOnly, SameSite=Lax, Secure, has the path `/api/auth` and a lifetime of 10 minutes, and its value is neither the `state`, the `nonce` nor the verifier
+
+#### Scenario: Cleared on the return
+- **WHEN** the browser returns from the provider, successfully or not
+- **THEN** the answer clears the sign-in cookie
+
+### Requirement: Pending sign-ins
+At most 1000 sign-ins SHALL be pending at once; starting one more SHALL drop the oldest pending one.
+
+#### Scenario: Too many pending sign-ins
+- **WHEN** 1000 sign-ins are pending, and another browser starts one
+- **THEN** the oldest pending sign-in is dropped, its return is refused with `/?signin_error=state`, and the new one completes
+
 ### Requirement: Session cookie
 The session cookie SHALL be HttpOnly and SameSite=Strict, valid for the whole site path, hold only a random identifier of at least 128 bits, and be marked Secure when the UI is served over HTTPS. It SHALL carry no token, name or role.
 
@@ -129,7 +245,7 @@ The session cookie SHALL be HttpOnly and SameSite=Strict, valid for the whole si
 - **THEN** the cookie is HttpOnly and SameSite=Strict, without Secure, and sign-in works
 
 ### Requirement: The API requires a session
-With sign-in on, every route under `/api` and the run stream `/ws/run/{id}` SHALL require a valid session, except the auth configuration, the sign-in and the session status. A request without one SHALL be refused as `unauthorized` with 401 before it does anything. The webhooks under `/events`, the deployer's routes under `/internal/kms` and `/healthz` SHALL keep their own checks.
+With sign-in on, every route under `/api` and the run stream `/ws/run/{id}` SHALL require a valid session, except the auth configuration, the start of the sign-in, the return from the identity provider and the session status. A request without one SHALL be refused as `unauthorized` with 401 before it does anything. The webhooks under `/events`, the deployer's routes under `/internal/kms` and `/healthz` SHALL keep their own checks.
 
 #### Scenario: No cookie
 - **WHEN** sign-in is on, and a request to any other route under `/api` has no session cookie
@@ -144,7 +260,7 @@ With sign-in on, every route under `/api` and the run stream `/ws/run/{id}` SHAL
 - **THEN** it is refused, and no message is sent on it
 
 #### Scenario: Open routes
-- **WHEN** a client without a session asks for the auth configuration or the session status, or signs in
+- **WHEN** a client without a session asks for the auth configuration or the session status, starts a sign-in or returns from the identity provider
 - **THEN** it is answered as before, and the status says no session is valid
 
 #### Scenario: Webhooks
@@ -156,7 +272,7 @@ With sign-in on, every route under `/api` and the run stream `/ws/run/{id}` SHAL
 - **THEN** every route works without a session, as before
 
 ### Requirement: The UI's request header on changes
-With sign-in on, every request that is not GET, HEAD or OPTIONS, the sign-in included, SHALL carry the request header `X-XANA-Request: 1`. A request without it SHALL be refused as `forbidden` with 403 before it does anything.
+With sign-in on, every request that is not GET, HEAD or OPTIONS, the sign-out included, SHALL carry the request header `X-XANA-Request: 1`. The sign-in, a browser navigation, is protected by its `state` bound to the sign-in cookie instead. A request without it SHALL be refused as `forbidden` with 403 before it does anything.
 
 #### Scenario: A form posted from another site
 - **WHEN** a request that changes something arrives with a valid session cookie and without the header

@@ -25,19 +25,21 @@ process, and the chart runs one backend replica.
 
 **Non-Goals:**
 
-- Sessions across restarts or across replicas; a redirect (authorization code) flow; verifying token signatures (the
-  backend still only reads claims of tokens it fetched itself, see gh-21 "Other decisions").
+- Sessions across restarts or across replicas; verifying token signatures (the backend still only reads claims of
+  tokens it fetched itself over its own connection to the provider, see gh-21 "Other decisions"; OpenID Connect allows
+  this for an ID token received directly from the token endpoint).
 - Per-operator ownership of runs, incidents, conversations or the dataspace connection.
 
 ## Decisions
 
 ### 1. Sessions in backend memory, keyed by an opaque cookie
 
-At sign-in the backend creates a session (tokens, refresh task, last use) under a random 256-bit identifier and sets it
-as cookie `xana_session` (HttpOnly, SameSite=Strict, Path=/, Secure when the request reached the UI over HTTPS, i.e.
+At the end of the sign-in (decision 9) the backend creates a session (tokens, refresh task, last use) under a random
+256-bit identifier and sets it as cookie `xana_session` (HttpOnly, SameSite=Strict, Path=/, Secure when the request reached the UI over HTTPS, i.e.
 the scheme the UI's proxy forwards). Tokens never leave the backend. Sessions are kept in a dictionary of at most 200;
 signing in beyond that ends the least recently used one. A sign-in from a browser that already holds a session ends the
-old session first.
+old session once the new one is granted; the start of the sign-in, a navigation from XANA's own page, still carries
+the Strict cookie, so the backend notes the old session there, as the return from the provider's site doesn't.
 
 Alternatives:
 
@@ -70,7 +72,8 @@ Alternatives:
 ### 3. Which routes require a session
 
 With sign-in on: everything under `/api` and `/ws/run/{id}`, except `GET /api/auth/config`, `GET /api/auth/status`
-(answers "not valid" without a session) and `POST /api/auth/login`. `/events/*` keep the webhook secret,
+(answers "not valid" without a session), and the sign-in's `GET /api/auth/login` and `GET /api/auth/callback`
+(decision 9). `/events/*` keep the webhook secret,
 `/internal/kms/*` the deployer's projected token, `/healthz` stays open for the kubelet. With sign-in off nothing
 changes.
 
@@ -81,7 +84,9 @@ with nobody's token, and the UI would show data to a browser that never signed i
 
 SameSite=Strict keeps the cookie off cross-site requests. It does not cover same-site but cross-origin pages (another
 app on a sibling subdomain of the same registrable domain), which IndustryFusion installations commonly have. So every
-non-safe request, the sign-in included (login CSRF), must carry `X-XANA-Request: 1`. A browser sends a custom header
+non-safe request, the sign-out included, must carry `X-XANA-Request: 1`. The sign-in is a pair of browser navigations
+(decision 9), which can't carry a header; login CSRF is prevented there by the `state` bound to the browser's sign-in
+cookie. A browser sends a custom header
 cross-origin only after a CORS preflight, which the backend doesn't grant to foreign origins. The WebSocket handlers
 keep their origin check (live updates already refuse foreign origins) and additionally need the cookie.
 
@@ -132,12 +137,13 @@ moves the shell to the sign-in screen, keeping the requested screen. No token ha
 
 ### 8. XANA ends its own sessions: 8 hours idle, 24 hours at most
 
-Operators sign in through the platform's client `scorpio` (`KEYCLOAK_CLIENT_ID`), which has `offline_access` among its
-default scopes, so the refresh token of a password grant is an offline token: Keycloak's SSO session limits
-(`ssoSessionIdleTimeout`, `ssoSessionMaxLifespan`) don't apply to it, and offline tokens have no maximum lifespan
-unless the realm turns one on. And the backend refreshes every session in the background whether its operator is
-working or not (decision 1), so Keycloak would never see a session idle anyway. Without limits of its own, an
-operator's session lasts as long as the backend process. So the backend enforces them itself:
+Operators first signed in through the platform's client `scorpio`, which has `offline_access` among its default
+scopes, so the refresh token was an offline token that Keycloak's SSO session limits (`ssoSessionIdleTimeout`,
+`ssoSessionMaxLifespan`) don't reach. Since decision 9 they sign in on the dedicated client `xana-operator` without
+`offline_access`, so Keycloak's maximum now ends a session's refreshes after 24 hours. Its idle limit still never
+does: the backend refreshes every session in the background whether its operator is working or not (decision 1), and
+each refresh counts as activity for Keycloak. So the backend enforces both limits itself, as the line that knows
+what activity is, with Keycloak's maximum as a second line:
 
 - `SESSION_IDLE_TIMEOUT_S`, default 28800 (8 hours), and `SESSION_MAX_LIFESPAN_S`, default 86400 (24 hours): the
   values the platform realm gets for `ssoSessionIdleTimeout` and `ssoSessionMaxLifespan` (DigitalTwin change
@@ -159,12 +165,67 @@ operator's session lasts as long as the backend process. So the backend enforces
 
 Alternatives:
 
-- *Rely on Keycloak*: a client without `offline_access` (or a realm-wide offline session maximum) would bound the
-  refresh token, but only the maximum, not idleness, which the background refresh hides; and `scorpio` is shared
-  with the platform's other users. Rejected for now; it can be added on top.
+- *Rely on Keycloak alone*: the client without `offline_access` (decision 9) bounds the refresh token by Keycloak's
+  maximum, but not idleness, which the background refresh hides. Kept as the second line, not the only one.
 - *Refresh only on demand* (when a request finds the token old): makes Keycloak see idleness, but its idle limit is
   then the refresh token's, which for an offline token is the offline idle timeout (30 days by default). Rejected.
 - *Count the status poll as activity*: simpler, but a tab left open would never time out. Rejected.
+
+### 9. Sign-in at the identity provider: authorization code flow with PKCE on a dedicated client
+
+Operators no longer type their password into XANA. `GET /api/auth/login` redirects the browser to Keycloak's
+authorization endpoint; Keycloak's own page takes the password, runs its brute-force protection and any required
+action (such as `UPDATE_PASSWORD` for a temporary password), and sends the browser back to `GET /api/auth/callback`
+with a code, which the backend exchanges for tokens. From there the session is created exactly as before: the steps
+after sign-in, the cap of 200, the limits of decision 8, the cookie of decision 1.
+
+- **Client:** a confidential client of its own, `KEYCLOAK_OPERATOR_CLIENT_ID` (default `xana-operator`, created by
+  the DigitalTwin chart) with its secret `KEYCLOAK_OPERATOR_CLIENT_SECRET` (Secret
+  `keycloak-client-secret-xana-operator`, key `CLIENT_SECRET`, looked up as the service client's). Standard flow only,
+  PKCE `S256` required, no direct access grants and no `offline_access`: refresh tokens are bound to Keycloak's SSO
+  session, so its idle and maximum times apply, and a failed refresh ends the XANA session as before.
+  `KEYCLOAK_CLIENT_ID` (`scorpio`) stays: it names the platform's client whose roles the broker checks and the role
+  sets of user management assign; nobody signs in through it any more. Refreshes and the provider-side sign-out use
+  the operator client.
+- **Addresses:** `PUBLIC_URL`, XANA as browsers reach it, gives the redirect address `<PUBLIC_URL>/api/auth/callback`
+  and the post-logout address `<PUBLIC_URL>/`, both registered at the client. It is a setting rather than taken from
+  the request's `Host`, so that a forged header can't choose where Keycloak sends a code; `CALLBACK_BASE_URL` is the
+  backend as the context broker reaches it, a different address with other rules. The chart derives `PUBLIC_URL` from
+  the Ingress host. `KEYCLOAK_PUBLIC_URL`, Keycloak as browsers reach it (default `KEYCLOAK_URL`), gives the
+  authorization and end-session endpoints; the token endpoint stays under `KEYCLOAK_URL`, which locally is an address
+  only the containers resolve. Endpoints are built from the realm's issuer, as the backend fetches no discovery
+  document today.
+- **The pending sign-in:** the start creates `state`, `nonce` and a PKCE verifier (`S256` challenge), keeps them in
+  memory under a random identifier, and gives the browser only that identifier in the cookie `xana_signin`
+  (HttpOnly, SameSite=Lax so that it comes back from Keycloak's site, Path `/api/auth`, Secure when `PUBLIC_URL` is
+  https, 10 minutes). The return takes the pending sign-in out of memory whatever happens (single use), checks its age
+  and compares `state` in constant time, then exchanges the code with the verifier and the secret. The ID token is
+  read like the access token (fetched by the backend itself, signature not checked) and must carry the `nonce`, the
+  issuer `KEYCLOAK_URL` or `KEYCLOAK_PUBLIC_URL` followed by `/realms/<realm>` (Keycloak names itself by the address
+  it was reached at, unless its hostname is fixed), and the client in `aud` (and as `azp` when there are several).
+  At most 1000 sign-ins are pending; one more drops the oldest.
+- **Return address:** `return_to` is accepted only as a path of XANA's own origin, so the sign-in can't be used as an
+  open redirect.
+- **Errors** end on the UI as `/?signin_error=<kind>` (`denied`, `state`, `unavailable`, `failed`): the UI words
+  them, so nothing Keycloak wrote reaches the page, and no code or token is logged.
+- **Sign-out** ends the session as before (backend, and the refresh token at Keycloak) and answers the end-session
+  address with `id_token_hint`, `post_logout_redirect_uri` and `client_id`; the UI navigates there, so that Keycloak's
+  SSO cookie in the browser can't sign the operator straight back in. Keycloak doesn't ask for a confirmation with a
+  valid `id_token_hint`, also when the backend has already ended the session.
+- **Scripts:** the API accepts only the session cookie, no bearer token, and the password sign-in is gone. A script
+  can drive the same browser flow (the real-Keycloak tests do, with an HTTP client that posts Keycloak's login form);
+  anything that only needs the platform's data calls the platform's services with a token of its own.
+
+Alternatives:
+
+- *Keep the password grant* (`scorpio`, `directAccessGrantsEnabled`): XANA handles every password, Keycloak's
+  required actions can't run (a temporary password needs a detour through the account page), its brute-force
+  protection sees only XANA, and the grant is deprecated by OAuth 2.1. Rejected.
+- *The public client `scorpio` with the code flow*: no secret, but `scorpio` is shared, has `offline_access` by
+  default and allows the password grant; changing it touches every other user of the platform. Rejected.
+- *Tokens in the browser* (a SPA with PKCE and no backend session): rejected in decision 1.
+- *The discovery document*: one more call and cache at start-up for addresses that follow from the issuer. Not
+  needed today.
 
 ## Architectural implications and conflicts
 
@@ -177,7 +238,11 @@ Alternatives:
 - **Conflict with existing specs**: `backend/machine-events` "Service identity" (scenario "Not configured" used the
   operator's token), `backend/live-updates` (subscription started by and tied to the operator's sign-in) and
   `backend/service-runtime` (machine events as part of the operator's access) change, as the delta specs state.
-- Scripts and tests that call `/api` with sign-in on now need to sign in and keep the cookie.
+- Scripts and tests that call `/api` with sign-in on now need a session cookie, which only the browser sign-in
+  (decision 9) gives.
+- **Conflict with gh-21's password sign-in** (`backend/authentication` "Sign-in", `operator-ui/app-shell` "Sign-in
+  when authentication is enabled"): replaced by the authorization code flow; `tenant-user-management` drops its
+  account-page detour, which only the password grant needed.
 
 ## Risks / Trade-offs
 
@@ -196,12 +261,23 @@ Alternatives:
   installation that only control rooms use raises them for all its operators. The upgrade notes say so.
 - [Rounds of a long run lose their token when the operator signs out] → Intended: an operator's run must not outlive
   their authority; the run shows the source as unavailable, and another operator can continue it.
-- [Header requirement breaks ad-hoc API clients] → Documented in the backend README together with how to sign in from
-  a script.
+- [Header requirement breaks ad-hoc API clients] → The password sign-in a script could use is gone (decision 9): the
+  backend README says so, how the real-Keycloak tests drive the browser flow instead, and that the platform's own
+  services take a token directly.
+- [The client is missing on the platform] → The backend doesn't start with sign-in on and no operator client secret,
+  and the chart stops the render with the same message; deploy the DigitalTwin chart with `xana-operator` first.
+- [A wrong `PUBLIC_URL`, or a redirect address not registered at the client] → Keycloak shows its own "Invalid
+  redirect uri" page; the helm README names the addresses to register, and the chart derives `PUBLIC_URL` from the
+  Ingress.
+- [Keycloak names itself by another address than `KEYCLOAK_URL` and `KEYCLOAK_PUBLIC_URL`] → the ID token's issuer
+  doesn't match and every sign-in ends as `failed`; the log names the issuer it got, and either setting fixes it.
 
 ## Migration Plan
 
 1. Deploy the DigitalTwin Keycloak change first (client `xana`), or accept machine events and live updates off until
    then.
-2. Deploy XANA. Everyone signed in is signed out once by the restart and signs in again.
+2. Deploy XANA. Everyone signed in is signed out once by the restart and signs in again, now on Keycloak's page.
+   The platform's realm needs the client `xana-operator` (DigitalTwin) with XANA's `<PUBLIC_URL>/api/auth/callback`
+   as redirect address and `<PUBLIC_URL>/` as post-logout address, and its Secret
+   `keycloak-client-secret-xana-operator` in the platform namespace.
 3. Rollback: the previous image restores the shared session; no stored data changes, so no data migration either way.
