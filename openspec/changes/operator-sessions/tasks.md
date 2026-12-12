@@ -48,12 +48,12 @@ Coverage of the changed backend and frontend code stays above 80 %; each group l
 
 ## 7. Limits on a session's life (decision 8)
 
-- [ ] 7.1 Settings `SESSION_IDLE_TIMEOUT_S` (28800) and `SESSION_MAX_LIFESPAN_S` (86400), positive, idle not above the maximum, else the backend doesn't start naming the setting; verify with config tests for the defaults, 0, a negative value and idle above the maximum
-- [ ] 7.2 The session store ends a session at either limit, lazily when its cookie is resolved and in the background (the refresh sleeps at most until the next limit and no longer refreshes past it), as a sign-out does; requests that need a session and the WebSocket handshake count as activity, the status and the refresh don't; it remembers which limit ended the last 200 sessions; verify with unit tests on the store's fake clock: idle expiry, absolute expiry with constant activity, a request resets the idle time, status polling doesn't, the background refresh stops and the provider is told, other sessions go on
-- [ ] 7.3 The API: the next request with an ended session's cookie is refused with 401, `details.reason` `session_idle` or `session_expired`, and clears the cookie; the status says the limits of a valid session and the reason for an ended one; the live stream closes with 4401 when a limit ends its session; verify with API and stream tests
-- [ ] 7.4 The UI's sign-in screen says why the session ended, from a refused request's reason or the status; verify with vitest tests of the session gate
-- [ ] 7.5 Chart and documents: `sessionIdleTimeoutS` and `sessionMaxLifespanS` in the default environment and the chart's values, the backend and helm READMEs, `.env.example` and compose; verify with `python helm/test/check_values.py helm` and `python helm/test/check_render.py helm/charts/xana-pdt` with `KUBECONFIG=/dev/null`
-- [ ] 7.6 `openspec validate operator-sessions --strict` passes
+- [x] 7.1 Settings `SESSION_IDLE_TIMEOUT_S` (28800) and `SESSION_MAX_LIFESPAN_S` (86400), positive, idle not above the maximum, else the backend doesn't start naming the setting; verify with config tests for the defaults, 0, a negative value and idle above the maximum
+- [x] 7.2 The session store ends a session at either limit, lazily when its cookie is resolved and in the background (the refresh sleeps at most until the next limit and no longer refreshes past it), as a sign-out does; requests that need a session and the WebSocket handshake count as activity, the status and the refresh don't; it remembers which limit ended the last 200 sessions; verify with unit tests on the store's fake clock: idle expiry, absolute expiry with constant activity, a request resets the idle time, status polling doesn't, the background refresh stops and the provider is told, other sessions go on
+- [x] 7.3 The API: the next request with an ended session's cookie is refused with 401, `details.reason` `session_idle` or `session_expired`, and clears the cookie; the status says the limits of a valid session and the reason for an ended one; the live stream closes with 4401 when a limit ends its session; verify with API and stream tests
+- [x] 7.4 The UI's sign-in screen says why the session ended, from a refused request's reason or the status; verify with vitest tests of the session gate
+- [x] 7.5 Chart and documents: `sessionIdleTimeoutS` and `sessionMaxLifespanS` in the default environment and the chart's values, the backend and helm READMEs, `architecture.md`, `.env.example` and compose; verify with `python helm/test/check_values.py helm` and `python helm/test/check_render.py helm/charts/xana-pdt` with `KUBECONFIG=/dev/null`
+- [x] 7.6 `openspec validate operator-sessions --strict` passes
 
 ## Workflow follow-up
 
