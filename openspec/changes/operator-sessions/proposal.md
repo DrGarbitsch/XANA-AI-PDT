@@ -28,6 +28,10 @@ person. gh-21 named both gaps as open decisions; this change settles them with o
   signed-in operator is removed. Without a service client, machine events and live updates are `not_configured` and
   say why.
 - Runs an operator starts carry that operator's token for the rounds they start, as long as their session lasts.
+- Sessions end after `SESSION_IDLE_TIMEOUT_S` without activity (default 8 hours) and `SESSION_MAX_LIFESPAN_S` after
+  sign-in (default 24 hours), the platform realm's limits, which don't reach XANA's sessions by themselves: their
+  refresh tokens are offline tokens, and the backend keeps them fresh in the background. The session status doesn't
+  count as activity. The UI says why the operator has to sign in again.
 - The chart takes the platform's service client `xana` by default when its Secret `keycloak-client-secret-xana` exists
   in the platform namespace (created by the DigitalTwin change `keycloak-xana-user-management`).
 - The UI sends the cookie and header, and returns to the sign-in screen on any 401.
@@ -41,14 +45,17 @@ None.
 ### Modified Capabilities
 
 - `backend/authentication`: sessions per operator in a cookie, sessions required on the API, the request header,
-  tokens and role checks of the requesting operator, sign-out of one session, limits on sessions.
+  tokens and role checks of the requesting operator, sign-out of one session, limits on sessions, limits on a
+  session's life and their settings.
 - `backend/machine-events`: the subscription and triggered runs use only the service identity.
 - `backend/live-updates`: the shared subscription uses the service identity; the browser stream needs a session with a
   read role; sign-out no longer deletes the subscription.
 - `backend/service-runtime`: machine events and live updates are `not_configured` without a service identity; the
   operator's access is the requesting operator's, and no longer covers the machine watch.
-- `operator-ui/app-shell`: sign-in per browser, sign-out of this browser only, any 401 shows the sign-in screen.
-- `deployment/kubernetes`: the platform's `xana` service client is taken by default when its Secret exists.
+- `operator-ui/app-shell`: sign-in per browser, sign-out of this browser only, any 401 shows the sign-in screen, which
+  says when a session ended by its limits.
+- `deployment/kubernetes`: the platform's `xana` service client is taken by default when its Secret exists; the
+  session limits are environment keys.
 
 ## Out of Scope
 

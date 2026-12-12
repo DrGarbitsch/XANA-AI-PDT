@@ -24,3 +24,14 @@ The default environment SHALL read `KEYCLOAK_SERVICE_CLIENT_SECRET` from the Sec
 #### Scenario: Without a cluster
 - **WHEN** `helmfile -e default template` runs with `KUBECONFIG=/dev/null`
 - **THEN** it renders, with no service client set
+
+### Requirement: Session limits in the chart
+The default environment SHALL set `SESSION_IDLE_TIMEOUT_S` (`sessionIdleTimeoutS`, 28800) and `SESSION_MAX_LIFESPAN_S` (`sessionMaxLifespanS`, 86400) for the backend, matching the platform realm's session limits, and an environment file SHALL be able to change them.
+
+#### Scenario: Defaults
+- **WHEN** `helmfile -e default template` runs without either key changed
+- **THEN** the backend's ConfigMap sets `SESSION_IDLE_TIMEOUT_S=28800` and `SESSION_MAX_LIFESPAN_S=86400`
+
+#### Scenario: Changed
+- **WHEN** an environment file sets `sessionIdleTimeoutS: 3600`
+- **THEN** the backend's ConfigMap sets `SESSION_IDLE_TIMEOUT_S=3600`

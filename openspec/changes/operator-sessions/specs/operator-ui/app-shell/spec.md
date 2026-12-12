@@ -36,6 +36,10 @@ The UI SHALL re-check the session periodically and return to the sign-in screen 
 - **WHEN** a request of the UI is answered 401 because the session ended, for example after a backend restart
 - **THEN** the sign-in screen is shown at once, and after signing in again the operator returns to the same screen
 
+#### Scenario: A session ended by its limits
+- **WHEN** the backend says the session ended after the time without activity, or after the longest time a session may last
+- **THEN** the sign-in screen says so, naming the time, for example "Your session ended after 8 hours without activity. Sign in again." or "Your session ended 24 hours after you signed in. Sign in again."
+
 ### Requirement: Sign-out
 The UI SHALL let the operator sign out from the user menu, which ends the session of this browser only.
 

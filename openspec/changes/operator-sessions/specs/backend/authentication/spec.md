@@ -30,7 +30,7 @@ An operator SHALL be able to sign in with a username and password, which the bac
 - **THEN** its earlier session ends, at the backend and at the provider, and only the new one is valid
 
 ### Requirement: Session stays fresh
-The backend SHALL refresh each session's token 60 seconds before it expires. After 5 failed refreshes in a row, that session SHALL end; other sessions SHALL NOT be affected.
+The backend SHALL refresh each session's token 60 seconds before it expires, as long as the session is within its limits (see "Limits on a session's life"); a session past a limit SHALL NOT be refreshed again. After 5 failed refreshes in a row, that session SHALL end; other sessions SHALL NOT be affected.
 
 #### Scenario: Beyond the token's life
 - **WHEN** the operator stays signed in for longer than a token lasts
@@ -183,3 +183,74 @@ The backend SHALL hold at most 200 sessions at once. When a sign-in would exceed
 #### Scenario: Too many sessions
 - **WHEN** 200 sessions exist, and another operator signs in
 - **THEN** the sign-in succeeds, the least recently used session ends, and its next request is refused with 401
+
+### Requirement: Limits on a session's life
+With sign-in on, the backend SHALL end an operator's session after `SESSION_IDLE_TIMEOUT_S` seconds without activity (default 28800, 8 hours) and `SESSION_MAX_LIFESPAN_S` seconds after its sign-in (default 86400, 24 hours), whatever the identity provider would still grant, and SHALL do so when the limit is reached, whether or not a request arrives.
+
+#### Scenario: Idle
+- **WHEN** an operator makes no request for longer than `SESSION_IDLE_TIMEOUT_S`
+- **THEN** their session is no longer valid
+
+#### Scenario: Absolute limit
+- **WHEN** `SESSION_MAX_LIFESPAN_S` has passed since an operator signed in, even if they made requests all the time
+- **THEN** their session is no longer valid
+
+#### Scenario: Others are not affected
+- **WHEN** operator A's session reaches a limit while operator B keeps working
+- **THEN** B's session stays valid
+
+### Requirement: Activity
+Activity SHALL be a request carrying the session that needs one, and the opening of a WebSocket with it. The session status SHALL NOT count as activity, nor SHALL the session's own token refresh.
+
+#### Scenario: Activity keeps it
+- **WHEN** an operator makes a request before `SESSION_IDLE_TIMEOUT_S` has passed since their last one
+- **THEN** the session stays valid, and the idle time counts again from that request
+
+#### Scenario: The status does not count
+- **WHEN** an open browser asks only for the session status, every minute, for longer than `SESSION_IDLE_TIMEOUT_S`
+- **THEN** the session ends after `SESSION_IDLE_TIMEOUT_S` without activity, and the status then says it is not valid, with the reason `session_idle`
+
+#### Scenario: The refresh does not count
+- **WHEN** a session is idle for longer than `SESSION_IDLE_TIMEOUT_S` while its token is due for refresh
+- **THEN** the token is not refreshed again, and the session ends without a request arriving
+
+### Requirement: A session ended by its limits
+A session that reaches a limit SHALL end as a sign-out does: no further refresh, no token of it used, the provider told to end it, its live stream closed as for an ended session. The next request carrying its cookie SHALL be refused as `unauthorized` with status 401, with the reason `session_idle` or `session_expired`, and SHALL clear the cookie.
+
+#### Scenario: The next request
+- **WHEN** an operator's session ended after `SESSION_IDLE_TIMEOUT_S` without activity, and their browser sends a request with its cookie
+- **THEN** the request is refused with 401, the reason `session_idle`, and the cookie cleared, and the provider has been told to end the session
+
+#### Scenario: After the absolute limit
+- **WHEN** an operator's session ended `SESSION_MAX_LIFESPAN_S` after sign-in, and their browser sends a request with its cookie
+- **THEN** the request is refused with 401, the reason `session_expired`, and the cookie cleared
+
+#### Scenario: The live stream closes
+- **WHEN** an operator's session reaches a limit while their live stream is open
+- **THEN** the stream is closed as for an ended session, and other operators' streams go on
+
+### Requirement: The status tells the limits
+The session status SHALL say, for a valid session, in how many seconds each limit is reached, and, asked with the cookie of a session a limit ended, which limit ended it.
+
+#### Scenario: Valid session
+- **WHEN** a signed-in operator asks for the session status
+- **THEN** it says in how many seconds the idle limit and the absolute limit are reached
+
+#### Scenario: Ended session
+- **WHEN** the browser of a session that ended without activity asks for the session status
+- **THEN** it says the session is not valid, with the reason `session_idle`
+
+### Requirement: Session limit settings
+`SESSION_IDLE_TIMEOUT_S` and `SESSION_MAX_LIFESPAN_S` SHALL be whole numbers of seconds greater than 0, and the idle limit SHALL NOT exceed the absolute limit. Otherwise the backend SHALL NOT start, and SHALL say which setting is wrong, without showing any secret.
+
+#### Scenario: Defaults
+- **WHEN** neither setting is given
+- **THEN** sessions end after 8 hours without activity and 24 hours after sign-in
+
+#### Scenario: Zero or negative
+- **WHEN** either setting is 0 or negative
+- **THEN** the backend does not start, and the message names that setting
+
+#### Scenario: Idle longer than the absolute limit
+- **WHEN** `SESSION_IDLE_TIMEOUT_S` is greater than `SESSION_MAX_LIFESPAN_S`
+- **THEN** the backend does not start, and the message names both settings

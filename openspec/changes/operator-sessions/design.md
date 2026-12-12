@@ -130,6 +130,42 @@ The HTTP layer sends `credentials: 'same-origin'` (the UI and backend share the 
 development server's proxy) and the request header on non-safe requests. Any 401 from a route that needs a session
 moves the shell to the sign-in screen, keeping the requested screen. No token handling in the browser.
 
+### 8. XANA ends its own sessions: 8 hours idle, 24 hours at most
+
+Operators sign in through the platform's client `scorpio` (`KEYCLOAK_CLIENT_ID`), which has `offline_access` among its
+default scopes, so the refresh token of a password grant is an offline token: Keycloak's SSO session limits
+(`ssoSessionIdleTimeout`, `ssoSessionMaxLifespan`) don't apply to it, and offline tokens have no maximum lifespan
+unless the realm turns one on. And the backend refreshes every session in the background whether its operator is
+working or not (decision 1), so Keycloak would never see a session idle anyway. Without limits of its own, an
+operator's session lasts as long as the backend process. So the backend enforces them itself:
+
+- `SESSION_IDLE_TIMEOUT_S`, default 28800 (8 hours), and `SESSION_MAX_LIFESPAN_S`, default 86400 (24 hours): the
+  values the platform realm gets for `ssoSessionIdleTimeout` and `ssoSessionMaxLifespan` (DigitalTwin change
+  `keycloak-xana-user-management`), so an operator meets the same limits in XANA as in the platform's other UIs.
+  Both must be positive and idle must not exceed the maximum; otherwise the backend doesn't start. There is no "0 =
+  off": an unlimited session is exactly what this decision removes.
+- Idle is the time since the last request carrying the session that needs one (every route behind the session
+  dependency, and the WebSocket handshake). The session status does not count: the UI asks it every minute, so an
+  open but forgotten tab would keep a session alive for ever. The session's own refresh does not count either. The
+  maximum counts from the sign-in.
+- Expiry is checked lazily on every resolution of the cookie (any request, the status included) and in the
+  background: the refresh task sleeps at most until the next limit, and once a limit is reached it ends the session
+  instead of refreshing it. Ending is the sign-out path: the refresh stops, the tokens are dropped, the provider is
+  told to end the refresh token, the live stream closes with 4401.
+- The backend remembers, for the last 200 ended sessions, which limit ended them, by the cookie's identifier. The
+  next request with that cookie is refused with 401 `unauthorized`, `details.reason` `session_idle` or
+  `session_expired`, and clears the cookie; the status, asked with that cookie, says the same, so that the UI can tell
+  the operator why they have to sign in again.
+
+Alternatives:
+
+- *Rely on Keycloak*: a client without `offline_access` (or a realm-wide offline session maximum) would bound the
+  refresh token, but only the maximum, not idleness, which the background refresh hides; and `scorpio` is shared
+  with the platform's other users. Rejected for now; it can be added on top.
+- *Refresh only on demand* (when a request finds the token old): makes Keycloak see idleness, but its idle limit is
+  then the refresh token's, which for an offline token is the offline idle timeout (30 days by default). Rejected.
+- *Count the status poll as activity*: simpler, but a tab left open would never time out. Rejected.
+
 ## Architectural implications and conflicts
 
 - **Conflict with architecture.md, "Sign-in"**: it states one session per process and an open API, and the machine
@@ -151,8 +187,8 @@ moves the shell to the sign-in screen, keeping the requested screen. No token ha
   creates the client by default (new and existing realms); the health report and chart `NOTES` say why they are off.
 - [Many sessions mean many refresh tasks and calls to Keycloak] → Capped at 200; each refresh is one call per token
   lifetime.
-- [A forgotten browser keeps a session alive while its refresh token lasts] → Bounded by the realm's SSO session
-  limits; sign-out ends it at the provider.
+- [A forgotten browser keeps a session alive] → The backend ends a session after `SESSION_IDLE_TIMEOUT_S` without
+  activity and `SESSION_MAX_LIFESPAN_S` after sign-in (decision 8); sign-out ends it at once, at the provider too.
 - [Rounds of a long run lose their token when the operator signs out] → Intended: an operator's run must not outlive
   their authority; the run shows the source as unavailable, and another operator can continue it.
 - [Header requirement breaks ad-hoc API clients] → Documented in the backend README together with how to sign in from
