@@ -3,7 +3,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Subscription for live updates
-The backend SHALL create one context broker subscription with an MQTT endpoint on the configured broker, valid for 24 hours, and subscribe to its topic. With sign-in on, it SHALL use the service identity, and start as soon as that identity has a token; with sign-in off, at startup without a token. Callers SHALL NOT be able to choose the addresses. The service client needs `Factory-Reader` and `Subscriber` on the platform's client, or `Factory-Admin` there: the context broker lets only `Subscriber` or `Factory-Admin` create, renew and delete a subscription.
+The backend SHALL create one context broker subscription with an MQTT endpoint on the configured broker, valid for 24 hours, and subscribe to its topic. With sign-in on, it SHALL use the service identity, and start as soon as that identity has a token; with sign-in off, at startup without a token. Callers SHALL NOT be able to choose the addresses.
 
 #### Scenario: After sign-in
 - **WHEN** an operator signs in or out
@@ -20,10 +20,6 @@ The backend SHALL create one context broker subscription with an MQTT endpoint o
 #### Scenario: Sign-in off
 - **WHEN** sign-in is off
 - **THEN** the subscription is created at startup, without a token
-
-#### Scenario: Subscription refused
-- **WHEN** the context broker refuses to create the subscription with 401 or 403, as it does for a service client with `Factory-Reader` only
-- **THEN** the status is `unavailable`, and the reason says the service client needs `Factory-Reader` and `Subscriber`, or `Factory-Admin`, on the platform's client
 
 ### Requirement: Renewal
 The backend SHALL renew the subscription when the token rotates and before it expires, without a gap in updates. If the subscription has gone, it SHALL create it again.
@@ -148,3 +144,12 @@ The backend SHALL delete its subscription on shutdown, and SHALL remove subscrip
 #### Scenario: Context broker unavailable
 - **WHEN** the subscription cannot be created or renewed
 - **THEN** the status is `unavailable`, and the backend keeps trying
+
+## ADDED Requirements
+
+### Requirement: Roles of the service client
+The service client SHALL need `Factory-Reader` and `Subscriber` on the platform's client, or `Factory-Admin` there, as the context broker lets only `Subscriber` or `Factory-Admin` create, renew and delete a subscription; a refusal SHALL name what it needs.
+
+#### Scenario: Subscription refused
+- **WHEN** the context broker refuses to create the subscription with 401 or 403, as it does for a service client with `Factory-Reader` only
+- **THEN** the status is `unavailable`, and the reason says the service client needs `Factory-Reader` and `Subscriber`, or `Factory-Admin`, on the platform's client

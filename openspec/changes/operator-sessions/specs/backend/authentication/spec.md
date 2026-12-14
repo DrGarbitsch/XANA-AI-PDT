@@ -3,19 +3,15 @@
 ## MODIFIED Requirements
 
 ### Requirement: Sign-in
-An operator SHALL sign in at the identity provider's own sign-in page, through the OpenID Connect authorization code flow with PKCE (`S256`), on the dedicated confidential client `KEYCLOAK_OPERATOR_CLIENT_ID` (default `xana-operator`); the backend SHALL NOT take a username or password itself. Starting the sign-in (`GET /api/auth/login`) SHALL redirect the browser to the provider's authorization endpoint with a fresh `state`, `nonce` and PKCE challenge, the redirect address `<PUBLIC_URL>/api/auth/callback` and the scope `openid` only, never `offline_access`. On the return, the backend SHALL exchange the code, with the PKCE verifier and the client's secret, for tokens at the provider's token endpoint, and SHALL start a session for that operator only, given to their browser as a session cookie, as every sign-in does: the steps after sign-in run, the limit on sessions holds, and the limits on a session's life count from it. It SHALL NOT change any other operator's session.
-
-#### Scenario: The redirect to the identity provider
-- **WHEN** a browser starts the sign-in
-- **THEN** it is redirected (302) to the provider's authorization endpoint of the configured realm with `response_type=code`, the operator client's ID, the redirect address `<PUBLIC_URL>/api/auth/callback`, `scope=openid`, a `state`, a `nonce`, a `code_challenge` and `code_challenge_method=S256`, and gets a short-lived sign-in cookie; the challenge is the base64url SHA-256 of a verifier that never leaves the backend
-
-#### Scenario: No offline access
-- **WHEN** a browser starts the sign-in
-- **THEN** the requested scope is `openid` and nothing else, so the refresh token is bound to the provider's single sign-on session, and the provider's own idle and longest session times apply to it
+An operator SHALL sign in at the identity provider's own sign-in page, through the OpenID Connect authorization code flow with PKCE (`S256`), on the dedicated confidential client `KEYCLOAK_OPERATOR_CLIENT_ID` (default `xana-operator`); the backend SHALL NOT take a username or password itself. A completed sign-in SHALL start a session for that operator only, as a session cookie in their browser, and SHALL NOT change any other operator's session.
 
 #### Scenario: Valid credentials
 - **WHEN** the operator signs in at the provider and the provider sends the browser back with a code and the right `state`
-- **THEN** the backend exchanges the code with the verifier and the client secret, the session is valid, the answer sets the session cookie and redirects to the screen that was requested, and the session shows the user, factory and company from the token
+- **THEN** the backend exchanges the code with the PKCE verifier and the client secret at the provider's token endpoint, the session is valid, the answer sets the session cookie and redirects to the screen that was requested, and the session shows the user, factory and company from the token
+
+#### Scenario: As every sign-in
+- **WHEN** a sign-in completes
+- **THEN** the steps after sign-in run, the limit on sessions holds, and the limits on the session's life count from it
 
 #### Scenario: Wrong credentials
 - **WHEN** the operator enters wrong credentials on the provider's page
@@ -61,11 +57,11 @@ The backend SHALL refresh each session's token, at the operator client, 60 secon
 - **THEN** that session is no longer valid and no token of it is used, while the sessions of other operators stay valid
 
 ### Requirement: Sign-out
-An operator SHALL be able to sign out, which ends their own session at the backend and at the identity provider, and clears the session cookie. The answer SHALL give the provider's end-session address, with the session's ID token as `id_token_hint`, `post_logout_redirect_uri` `<PUBLIC_URL>/` and the operator client's ID, for the browser to go to, so that the provider's single sign-on session ends in the browser too and the next sign-in asks for the password again. Other operators' sessions SHALL NOT be affected.
+An operator SHALL be able to sign out, which ends their own session at the backend and at the identity provider, and clears the session cookie. The answer SHALL give the provider's end-session address for the browser to go to, so that the provider's single sign-on session ends in the browser too. Other operators' sessions SHALL NOT be affected.
 
 #### Scenario: Sign out
 - **WHEN** the operator signs out
-- **THEN** their session is no longer valid, the cookie is cleared, the provider has been told to end it, and the answer gives the end-session address
+- **THEN** their session is no longer valid, the cookie is cleared, the provider has been told to end it, and the answer gives the end-session address with the session's ID token as `id_token_hint`, `post_logout_redirect_uri` `<PUBLIC_URL>/` and the operator client's ID
 
 #### Scenario: The provider's session ends too
 - **WHEN** the browser goes to the end-session address it was given, and then starts a sign-in
@@ -136,6 +132,17 @@ The session status SHALL say whether the operator who asks may read the factory'
 - **THEN** the administrator's says read and change, and the reader's says read only
 
 ## ADDED Requirements
+
+### Requirement: Starting the sign-in
+Starting the sign-in (`GET /api/auth/login`) SHALL redirect the browser to the identity provider's authorization endpoint with a fresh `state`, `nonce` and PKCE challenge, the redirect address `<PUBLIC_URL>/api/auth/callback` and the scope `openid` only, never `offline_access`.
+
+#### Scenario: The redirect to the identity provider
+- **WHEN** a browser starts the sign-in
+- **THEN** it is redirected (302) to the provider's authorization endpoint of the configured realm with `response_type=code`, the operator client's ID, the redirect address `<PUBLIC_URL>/api/auth/callback`, `scope=openid`, a `state`, a `nonce`, a `code_challenge` and `code_challenge_method=S256`, and gets a short-lived sign-in cookie; the challenge is the base64url SHA-256 of a verifier that never leaves the backend
+
+#### Scenario: No offline access
+- **WHEN** a browser starts the sign-in
+- **THEN** the requested scope is `openid` and nothing else, so the refresh token is bound to the provider's single sign-on session, and the provider's own idle and longest session times apply to it
 
 ### Requirement: The return from the identity provider
 The backend SHALL accept a return (`GET /api/auth/callback`) only for a sign-in this browser started: the sign-in cookie SHALL name a pending sign-in, at most 10 minutes old, whose `state` equals the returned one. Each pending sign-in SHALL be used at most once, whatever the outcome. Otherwise no code SHALL be exchanged and no session SHALL start.

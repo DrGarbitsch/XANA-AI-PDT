@@ -3,7 +3,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Sign-in when authentication is enabled
-When the data source reports that authentication is enabled and this browser has no valid session, the UI SHALL show a sign-in screen instead of the application, naming the identity provider it signs in to, with one *Sign in* button that takes the browser to the identity provider's sign-in page, carrying the requested screen as `return_to`. The UI SHALL NOT ask for a username or password itself. The screen SHALL say why the operator sees it when there is a reason: the identity provider did not sign them in, the sign-in ran out or was started elsewhere, the provider could not be reached, the sign-in failed otherwise, the session ended by a limit, or the operator signed out. An unknown reason SHALL be shown as a failed sign-in, never as the text the address carries.
+When the data source reports that authentication is enabled and this browser has no valid session, the UI SHALL show a sign-in screen instead of the application, naming the identity provider it signs in to, with one *Sign in* button that takes the browser to the identity provider's sign-in page, carrying the requested screen as `return_to`. The UI SHALL NOT ask for a username or password itself, and SHALL say why the screen is shown when there is a reason.
 
 #### Scenario: No session
 - **WHEN** authentication is enabled and no session exists
@@ -20,10 +20,6 @@ When the data source reports that authentication is enabled and this browser has
 #### Scenario: Failed sign-in
 - **WHEN** the browser lands on XANA with `signin_error` `denied`, `state`, `unavailable` or `failed`
 - **THEN** the sign-in screen says, respectively, "The identity provider did not sign you in. Sign in again, or ask your administrator for access.", "The sign-in took too long or was started in another window. Sign in again.", "The identity provider could not be reached. Try again in a moment." or "The sign-in could not be completed. Sign in again; if it keeps failing, ask your administrator.", and the `signin_error` is removed from the address
-
-#### Scenario: An unknown reason
-- **WHEN** the browser lands on XANA with `signin_error=<script>alert(1)</script>`
-- **THEN** the sign-in screen says "The sign-in could not be completed. Sign in again; if it keeps failing, ask your administrator.", and nothing of the given text
 
 #### Scenario: Authentication disabled
 - **WHEN** the data source reports that authentication is disabled
@@ -66,3 +62,12 @@ The UI SHALL let the operator sign out from the user menu, which ends the sessio
 #### Scenario: Other browsers stay signed in
 - **WHEN** an operator signs out in one browser, while another operator works in a second browser
 - **THEN** the second browser stays signed in and keeps working
+
+## ADDED Requirements
+
+### Requirement: Why the sign-in screen is shown
+The sign-in screen SHALL say why the operator sees it when there is a reason: the identity provider did not sign them in, the sign-in ran out or was started elsewhere, the provider could not be reached, the sign-in failed otherwise, the session ended by a limit, or the operator signed out. An unknown reason SHALL be shown as a failed sign-in, never as the text the address carries.
+
+#### Scenario: An unknown reason
+- **WHEN** the browser lands on XANA with `signin_error=<script>alert(1)</script>`
+- **THEN** the sign-in screen says "The sign-in could not be completed. Sign in again; if it keeps failing, ask your administrator.", and nothing of the given text
