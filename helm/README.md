@@ -37,7 +37,7 @@ The shortest way from a cluster running the platform to the operator UI. The sec
    ./helmfile -e default --state-values-file ~/xana/values.yaml apply   # or sync
    ```
 
-6. **Open it.** Point `ingressHost` at the platform's Ingress, by DNS or a hosts entry. On k3d, `kubectl -n kube-system get svc traefik` shows the address, for example `172.21.0.2 xana.local` in `/etc/hosts`. Open `http://xana.local` and sign in with a user of realm `iff` that has `Factory-Admin` or `Factory-Reader` on client `scorpio`. The System area shows the health of every service XANA uses.
+6. **Open it.** On a real installation, point `ingressHost` at the platform's Ingress by DNS. On a local platform (k3d), the platform's `test/setup-local-ingress.sh` (IndustryFusion/DigitalTwin) resolves `xana.local` in `/etc/hosts` and in the cluster's DNS, together with `keycloak.local`, so that the sign-in can return to XANA; a second run replaces its line. Open `http://xana.local`, choose *Sign in*, and sign in on the platform's page with a user of realm `iff` that has `Factory-Admin` or `Factory-Reader` on client `scorpio`. The System area shows the health of every service XANA uses.
 
 Then add what you need from [Configuration](#configuration): machine events, the dataspace, IFRIC, alerts, TLS.
 
