@@ -63,7 +63,12 @@ def _cookie_header(jar: dict[str, str]) -> dict[str, str]:
 
 def keycloak_code(authorize: str, username: str, password: str, new_password: str | None = None) -> dict[str, str]:
     """Signs in on Keycloak's page that `authorize` opens, and answers the parameters of the return (code, state, or
-    error). With `new_password`, answers Keycloak's request to set one (a temporary password)."""
+    error). With `new_password`, answers Keycloak's request to set one (a temporary password).
+
+    Like a browser, it follows Keycloak's own redirects after the form: Keycloak 25 answers a sign-in with a required
+    action (a temporary password) with a redirect to its required-action page, which then shows the new-password form.
+    Only a redirect away from Keycloak is the return."""
+    keycloak = urlsplit(authorize).netloc
     jar: dict[str, str] = {}
     with httpx.Client(follow_redirects=False, timeout=20) as browser:
         address = authorize
@@ -77,14 +82,25 @@ def keycloak_code(authorize: str, username: str, password: str, new_password: st
             _form_action(page), data={"username": username, "password": password}, headers=_cookie_header(jar)
         )
         _keep_cookies(jar, answer)
-        if answer.status_code == 200 and new_password is not None and "password-new" in answer.text:
-            answer = browser.post(
-                _form_action(answer),
-                data={"password-new": new_password, "password-confirm": new_password},
-                headers=_cookie_header(jar),
-            )
-        assert answer.status_code == 302, f"Keycloak did not sign in (HTTP {answer.status_code})"
-        return dict(parse_qsl(urlsplit(answer.headers["location"]).query))
+        for _ in range(6):
+            if answer.is_redirect:
+                target = urljoin(str(answer.url), answer.headers["location"])
+                if urlsplit(target).netloc != keycloak:
+                    return dict(parse_qsl(urlsplit(target).query))
+                answer = browser.get(target, headers=_cookie_header(jar))
+                _keep_cookies(jar, answer)
+                continue
+            if answer.status_code == 200 and new_password is not None and "password-new" in answer.text:
+                answer = browser.post(
+                    _form_action(answer),
+                    data={"password-new": new_password, "password-confirm": new_password},
+                    headers=_cookie_header(jar),
+                )
+                _keep_cookies(jar, answer)
+                new_password = None
+                continue
+            break
+        raise AssertionError(f"Keycloak did not sign in (HTTP {answer.status_code})")
 
 
 async def store_sign_in(sessions: Any, username: str, password: str) -> Any:

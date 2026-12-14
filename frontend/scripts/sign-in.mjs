@@ -58,8 +58,12 @@ export async function signIn(backend, { username, password }) {
   })
   if (posted.status !== 302) throw new Error(`sign-in: Keycloak did not sign ${username} in (HTTP ${posted.status})`)
 
-  // Keycloak's return, to XANA's return address at this backend.
-  const back = new URL(posted.headers.get('location'))
+  // Keycloak's return, to XANA's return address at this backend. A redirect that stays at Keycloak is a required
+  // action, such as setting a new password for a temporary one, which this script doesn't do.
+  const back = new URL(posted.headers.get('location'), address)
+  if (back.host === new URL(address).host) {
+    throw new Error(`sign-in: Keycloak asks ${username} for an action first (e.g. a new password); sign in once in a browser`)
+  }
   const returned = await fetch(`${backend}/api/auth/callback${back.search}`, { redirect: 'manual', headers: { Cookie: header(xana) } })
   const session = cookiesOf(returned).xana_session
   const where = returned.headers.get('location') ?? ''
