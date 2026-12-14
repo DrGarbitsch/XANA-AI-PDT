@@ -192,9 +192,6 @@ class AdminRealm:
         parts = path.strip("/").split("/")
         if parts == ["users"] and method == "GET":
             return httpx.Response(200, json=self._list(params))
-        if parts == ["users", "count"] and method == "GET":
-            search = params.get("search")
-            return httpx.Response(200, json=len([u for u in self.users.values() if self._matches(u, search)]))
         if parts == ["users"] and method == "POST":
             return self._create(body)
         if parts[0] in ("clients", "roles"):

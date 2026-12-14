@@ -80,7 +80,7 @@ async def test_the_token_is_requested_with_client_credentials_and_reused(debug_l
         await kc.users(0, 10, None)
     clock.now += 300 - 31  # still more than 30 s left
     async with client.connect() as kc:
-        await kc.count(None)
+        await kc.users(0, 1, None)
     grants = [body for method, path, body in realm.requests if path == TOKEN]
     assert grants == [{"grant_type": "client_credentials", "client_id": ADMIN_CLIENT, "client_secret": ADMIN_SECRET}]
     secret_free(debug_log.text, realm)
@@ -90,9 +90,9 @@ async def test_the_token_is_renewed_30_seconds_before_it_runs_out():
     realm, clock = AdminRealm(), Clock()
     client = admin(realm, clock)
     async with client.connect() as kc:
-        await kc.count(None)
+        await kc.users(0, 1, None)
         clock.now += 300 - 29
-        await kc.count(None)
+        await kc.users(0, 1, None)
     assert realm.issued == 2
 
 
@@ -100,9 +100,9 @@ async def test_a_token_the_provider_no_longer_takes_is_replaced_once():
     realm = AdminRealm()
     client = admin(realm)
     async with client.connect() as kc:
-        await kc.count(None)
+        await kc.users(0, 1, None)
         realm.valid_tokens.clear()  # e.g. Keycloak restarted
-        assert await kc.count(None) == len(realm.users)
+        assert len(await kc.users(0, 100, None)) == len(realm.users)
     assert realm.issued == 2
 
 
@@ -116,7 +116,7 @@ async def test_a_refused_client_is_unavailable_saying_it_may_not(debug_log):
     )
     with pytest.raises(Refused) as refused:
         async with client.connect() as kc:
-            await kc.count(None)
+            await kc.users(0, 1, None)
     assert (refused.value.kind, refused.value.message) == ("unavailable", NOT_ALLOWED)
     secret_free(str(refused.value) + repr(refused.value.as_dict()) + debug_log.text, realm)
     assert "wrong" not in debug_log.text
@@ -132,21 +132,20 @@ async def test_an_unusable_token_answer_is_unavailable(answer):
     )
     with pytest.raises(Refused) as refused:
         async with client.connect() as kc:
-            await kc.count(None)
+            await kc.users(0, 1, None)
     assert refused.value.kind == "unavailable"
 
 
 # Reading users and roles -----------------------------------------------------------------------------------------
 
 
-async def test_users_count_and_one_user():
+async def test_users_and_one_user():
     realm = AdminRealm()
     anna = realm.add_user("anna", realm=("kms-admin",), clients={"scorpio": ("Factory-Admin",)})
     realm.add_user("bob.smith")
     async with admin(realm).connect() as kc:
         listed = await kc.users(0, 2, "smith")
         assert [u["username"] for u in listed] == ["bob.smith"]
-        assert await kc.count("smith") == 1
         assert (await kc.user(anna))["username"] == "anna"
         mappings = await kc.mappings(anna)
         assert [r["name"] for r in mappings["realm"]] == ["kms-admin"]
@@ -330,17 +329,17 @@ async def test_an_unreachable_provider_is_unavailable(debug_log):
     realm.down = True
     with pytest.raises(Refused) as refused:
         async with admin(realm).connect() as kc:
-            await kc.count(None)
+            await kc.users(0, 1, None)
     assert (refused.value.kind, refused.value.message) == ("unavailable", UNREACHABLE)
 
 
 async def test_a_provider_going_down_between_calls_is_unavailable():
     realm = AdminRealm()
     async with admin(realm).connect() as kc:
-        await kc.count(None)
+        await kc.users(0, 1, None)
         realm.down = True
         with pytest.raises(Refused) as refused:
-            await kc.count(None)
+            await kc.users(0, 1, None)
     assert refused.value.message == UNREACHABLE
 
 
@@ -363,10 +362,10 @@ async def test_provider_failures_are_mapped(status, message, debug_log):
 
 async def test_an_unexpected_status_is_unavailable_without_the_body():
     realm = AdminRealm()
-    realm.fail("GET", "/users/count", 418)
+    realm.fail("GET", "/users", 418)
     async with admin(realm).connect() as kc:
         with pytest.raises(Refused) as refused:
-            await kc.count(None)
+            await kc.users(0, 1, None)
     assert refused.value.kind == "unavailable"
     assert refused.value.message == "The identity provider gave an unexpected answer (HTTP 418)."
 
@@ -382,7 +381,7 @@ async def test_an_unexpected_body_is_unavailable(answer):
 
     client = KeycloakAdmin(admin(realm)._s, transport=httpx.MockTransport(odd))
     async with client.connect() as kc:
-        for call in (kc.users(0, 1, None), kc.count(None), kc.effective_realm_roles("u")):
+        for call in (kc.users(0, 1, None), kc.effective_realm_roles("u")):
             with pytest.raises(Refused) as refused:
                 await call
             assert refused.value.kind == "unavailable"

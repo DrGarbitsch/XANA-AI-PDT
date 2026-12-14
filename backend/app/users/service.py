@@ -24,6 +24,7 @@ was done, every role granted and removed, also when it fails half way.
 from __future__ import annotations
 
 import asyncio
+import logging
 import re
 import secrets
 import string
@@ -47,6 +48,8 @@ from app.users.roles import (
     set_states,
 )
 
+log = logging.getLogger(__name__)
+
 PAGE_SIZE = 25
 MAX_PAGE_SIZE = 100
 MAX_SEARCH = 200
@@ -65,6 +68,9 @@ NO_CLIENT = "User management is not configured: the user management client is no
 SIGN_IN_OFF = "User management is not configured: sign-in is off."
 # Users listed at once, each with two admin calls.
 LIST_CONCURRENCY = 8
+# The realm's users are read this many at a time to leave out service accounts, at most SCAN_PAGES pages.
+SCAN_PAGE = 100
+SCAN_PAGES = 100
 _FIELDS = (("username", "username"), ("firstName", "first name"), ("lastName", "last name"), ("email", "e-mail"))
 _EMAIL = re.compile(r"[^@\s]+@[^@\s]+\.[^@\s]+")
 _MAX_FIELD = 255
@@ -149,12 +155,22 @@ class UserManagement:
             "roleSets": set_states(self.sets, held),
         }
 
+    async def _people(self, kc: AdminConnection, search: str | None) -> tuple[list[dict[str, Any]], bool]:
+        """Every matching user but the service accounts, in Keycloak's order, and whether the scan stopped early.
+        Keycloak's own count and paging include service accounts, so both are taken from this list instead."""
+        people: list[dict[str, Any]] = []
+        for page in range(SCAN_PAGES):
+            batch = await kc.users(page * SCAN_PAGE, SCAN_PAGE, search)
+            people += [u for u in batch if not u.get("serviceAccountClientId") and isinstance(u.get("id"), str)]
+            if len(batch) < SCAN_PAGE:
+                return people, False
+        log.warning("User management lists at most %d users of the realm.", SCAN_PAGE * SCAN_PAGES)
+        return people, True
+
     async def list(self, first: int, most: int, search: str | None) -> dict[str, Any]:
         async with self.admin.connect() as kc:
-            # One more than the page, to know whether more follow.
-            raw = await kc.users(first, most + 1, search)
-            total = await kc.count(search)
-            page = [u for u in raw[:most] if not u.get("serviceAccountClientId") and isinstance(u.get("id"), str)]
+            people, cut = await self._people(kc, search)
+            page = people[first : first + most]
             limit = asyncio.Semaphore(LIST_CONCURRENCY)
 
             async def one(user: dict[str, Any]) -> dict[str, Any]:
@@ -173,8 +189,8 @@ class UserManagement:
             "users": list(users),
             "first": first,
             "max": most,
-            "total": total,
-            "more": len(raw) > most,
+            "total": len(people),
+            "more": first + most < len(people) or cut,
         }
 
     def not_configured(self) -> dict[str, Any]:

@@ -224,11 +224,6 @@ class AdminConnection:
         response = await self._expect("GET", "/users", 200, params=params)
         return [u for u in self._json(response, list) if isinstance(u, dict)]
 
-    async def count(self, search: str | None) -> int:
-        response = await self._expect("GET", "/users/count", 200, params={"search": search} if search else None)
-        count = self._json(response, int)
-        return count
-
     async def user(self, user_id: str) -> dict[str, Any]:
         response = await self._expect("GET", self._user(user_id), 200, not_found(NO_USER))
         return self._json(response, dict)

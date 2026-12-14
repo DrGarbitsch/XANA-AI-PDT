@@ -174,7 +174,10 @@ def test_130_users_a_page_of_100_says_more_follow(realm):
         second = client.get("/api/users", params={"first": 100, "max": 100}).json()
         default = client.get("/api/users").json()
     assert len(first["users"]) == 100 and first["more"] is True
-    assert (first["first"], first["max"], first["total"]) == (0, 100, len(realm.users))
+    # The realm's service account of the user management client is in neither the pages nor the total.
+    people = len([u for u in realm.users.values() if not u.get("serviceAccountClientId")])
+    assert (first["first"], first["max"], first["total"]) == (0, 100, people)
+    assert len(second["users"]) == people - 100
     assert [u["username"] for u in first["users"]][:2] == ["a-user-000", "a-user-001"]
     assert second["more"] is False and "a-user-129" in {u["username"] for u in second["users"]}
     assert len(default["users"]) == 25 and default["max"] == 25
@@ -232,6 +235,37 @@ def test_a_realm_administrator_is_listed_read_only(tenant, realm):
     realm.add_user("installer", clients={"realm-management": ("manage-users", "view-users")})
     listed = {u["username"]: u for u in tenant.get("/api/users", params={"max": 100}).json()["users"]}
     assert (listed["installer"]["tenantAdmin"], listed["installer"]["readOnly"]) == (False, True)
+
+
+def test_service_accounts_count_neither_in_the_total_nor_in_a_page(realm):
+    # Service accounts that match the search and sort first, where Keycloak's own paging would count them.
+    for client in ("aa", "ab", "ac"):
+        realm.add_service_account(client)
+        realm.users[realm.by_name(f"service-account-{client}")]["username"] = f"a-person-sa-{client}"
+    for n in range(4):
+        realm.add_user(f"b-person-{n}")
+    with TestClient(users_app(realm)) as client:
+        sign_in(client, "tenant")
+        first = client.get("/api/users", params={"search": "person", "max": 3}).json()
+        second = client.get("/api/users", params={"search": "person", "first": 3, "max": 3}).json()
+        everybody = client.get("/api/users", params={"max": 100}).json()
+    people = sorted(u["username"] for u in realm.users.values() if not u.get("serviceAccountClientId"))
+    assert [u["username"] for u in first["users"]] == ["b-person-0", "b-person-1", "b-person-2"]
+    assert (first["total"], first["more"]) == (4, True)
+    assert ([u["username"] for u in second["users"]], second["more"]) == (["b-person-3"], False)
+    assert everybody["total"] == len(people) == len(everybody["users"])
+    assert sorted(u["username"] for u in everybody["users"]) == people
+
+
+def test_a_scan_that_stops_early_says_more_follow(realm, monkeypatch):
+    monkeypatch.setattr(service, "SCAN_PAGE", 2)
+    monkeypatch.setattr(service, "SCAN_PAGES", 2)
+    for n in range(6):
+        realm.add_user(f"c-person-{n}")
+    with TestClient(users_app(realm)) as client:
+        sign_in(client, "tenant")
+        answer = client.get("/api/users", params={"search": "c-person", "max": 100}).json()
+    assert (len(answer["users"]), answer["total"], answer["more"]) == (4, 4, True)
 
 
 def test_service_accounts_are_not_listed_and_not_found(tenant, realm):
