@@ -17,7 +17,8 @@
 
 The sets are fixed here; only the client IDs and the KMS role's name come from the settings. A set is held when the
 user holds all its roles as direct mappings, partial when some. A change adds the missing roles of the chosen sets
-and removes the roles of the others, and leaves every other role alone.
+and removes the roles of the others, and leaves every other role alone. A role to add is found among the roles the
+identity provider lists as still assignable to the user, as the admin client may read nothing else (design 4).
 """
 
 from __future__ import annotations
@@ -26,7 +27,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from app.config import Settings
-from app.errors import invalid
+from app.errors import conflict, invalid
 from app.users.keycloak_admin import AdminConnection
 
 FACTORY_ADMIN = "factory-admin"
@@ -58,6 +59,11 @@ class RoleSet:
 
     def as_dict(self) -> dict[str, Any]:
         return {"id": self.id, "name": self.name, "roles": [r.as_dict() for r in self.roles]}
+
+
+def assignable(sets: list[RoleSet]) -> frozenset[RoleRef]:
+    """Every role XANA may map: the roles of the three sets, and nothing else."""
+    return frozenset(r for s in sets for r in s.roles)
 
 
 def role_sets(settings: Settings) -> list[RoleSet]:
@@ -116,17 +122,35 @@ def plan(sets: list[RoleSet], chosen: list[RoleSet], held: set[RoleRef]) -> tupl
     return [r for r in wanted if r not in held], [r for r in others if r in held]
 
 
-async def resolve(kc: AdminConnection, roles: list[RoleRef]) -> list[tuple[RoleRef, str | None, dict[str, Any]]]:
-    """Each role with its client's internal id (None for a realm role) and its representation, looked up by name.
-    A role or client missing in the realm is a `conflict` naming it."""
-    clients: dict[str, str] = {}
-    resolved = []
+Resolved = tuple[RoleRef, str | None, dict[str, Any]]
+
+
+def missing_in_realm(role: RoleRef) -> str:
+    if role.client is None:
+        return f"The realm lacks the realm role {role.name}."
+    return f"The realm lacks the role {role.name} on client {role.client}."
+
+
+async def resolve(kc: AdminConnection, user_id: str, roles: list[RoleRef], held: set[RoleRef]) -> list[Resolved]:
+    """The roles of `roles` the user lacks, each with its client's internal id (None for a realm role) and the
+    role as a mapping names it, found among the roles the identity provider lists as assignable to this user. A role
+    not listed is held already when `held` (the user's direct mappings) has it, and is skipped then; otherwise the
+    realm lacks it, a `conflict` naming it."""
+    resolved: list[Resolved] = []
+    realm: dict[str, dict[str, Any]] | None = None
     for role in roles:
         if role.client is None:
-            resolved.append((role, None, await kc.realm_role(role.name)))
-            continue
-        if role.client not in clients:
-            clients[role.client] = await kc.client(role.client)
-        uuid = clients[role.client]
-        resolved.append((role, uuid, await kc.client_role(uuid, role.client, role.name)))
+            if realm is None:
+                realm = {r["name"]: r for r in await kc.available_realm_roles(user_id)}
+            found = realm.get(role.name)
+            if found is not None:
+                resolved.append((role, None, found))
+                continue
+        else:
+            entry = await kc.available_client_role(user_id, role.client, role.name)
+            if entry is not None:
+                resolved.append((role, entry.client_uuid, entry.role))
+                continue
+        if role not in held:
+            raise conflict(missing_in_realm(role))
     return resolved

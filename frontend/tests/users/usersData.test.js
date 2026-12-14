@@ -230,7 +230,7 @@ describe('backend users source', () => {
   // As the backend answers (backend/app/users/service.py): camelCase, a user's role sets keyed by set id.
   const anna = (extra = {}) => ({
     id: '1', username: 'anna', firstName: 'Anna', lastName: 'Berg', email: 'anna@example.org', enabled: true,
-    passwordChangePending: true, tenantAdmin: false,
+    passwordChangePending: true, tenantAdmin: false, readOnly: false,
     roleSets: { 'factory-admin': { state: 'none', missing: ['Factory-Admin on scorpio', 'Factory-Admin on fuseki'] }, 'factory-reader': { state: 'held', missing: [] } },
     ...extra,
   })
@@ -243,7 +243,7 @@ describe('backend users source', () => {
     const calls = fake({
       configured: true, reason: null,
       roleSets: [{ id: 'kms-deployer', name: 'KMS deployer', roles: [{ client: null, role: 'kms-admin', label: 'realm role kms-admin' }] }],
-      users: [anna({ id: '1', username: 'a', firstName: null, lastName: null, email: null, enabled: false, tenantAdmin: true, roleSets: { 'kms-deployer': { state: 'held', missing: [] } } })],
+      users: [anna({ id: '1', username: 'a', firstName: null, lastName: null, email: null, enabled: false, tenantAdmin: true, readOnly: true, roleSets: { 'kms-deployer': { state: 'held', missing: [] } } })],
       first: 25, max: 25, total: 26, more: false,
     })
     const answer = await area.listUsers({ search: 'smith', first: 25, max: 25 })
@@ -253,10 +253,15 @@ describe('backend users source', () => {
       roleSets: [{ id: 'kms-deployer', name: 'KMS deployer', roles: [{ role: 'kms-admin', client: null, label: 'realm role kms-admin' }] }],
       users: [{
         id: '1', username: 'a', firstName: null, lastName: null, email: null, enabled: false, passwordChangePending: true, tenantAdmin: true,
-        roleSets: [{ set: 'kms-deployer', status: 'held', missing: [] }],
+        readOnly: true, roleSets: [{ set: 'kms-deployer', status: 'held', missing: [] }],
       }],
       first: 25, max: 25, total: 26, more: false,
     })
+  })
+
+  test('read-only as the backend says; an older answer without it takes a tenant superuser as read-only', async () => {
+    fake({ configured: true, reason: null, roleSets: [], users: [anna({ readOnly: true }), anna({ id: '2', readOnly: undefined, tenantAdmin: true }), anna({ id: '3', readOnly: undefined })], first: 0, max: 25, total: 3, more: false })
+    expect((await area.listUsers()).users.map((u) => [u.id, u.readOnly])).toEqual([['1', true], ['2', true], ['3', false]])
   })
 
   test('a partial role set names the missing roles as the backend labels them', async () => {

@@ -38,6 +38,7 @@ ENTRY = {
     "target_username": "anna",
     "sets_before": ["factory-reader"],
     "sets_after": ["factory-reader", "kms-deployer"],
+    "roles_granted": ["realm role kms-admin"],
     "outcome": "succeeded",
 }
 
@@ -49,6 +50,7 @@ def test_the_log_line_is_written_whatever_the_level(caplog, monkeypatch):
     (line,) = [r.getMessage() for r in caplog.records if r.getMessage().startswith("user_admin ")]
     assert json.loads(line.removeprefix("user_admin ")) == entry
     assert entry["setsAfter"] == ["factory-reader", "kms-deployer"] and entry["message"] is None
+    assert (entry["rolesGranted"], entry["rolesRemoved"]) == (["realm role kms-admin"], [])
 
 
 def test_note_takes_no_password():
@@ -107,6 +109,8 @@ async def test_rows_are_stored_and_listed_newest_first(fresh_database):
             "targetUsername": "user-0",
             "setsBefore": ["factory-reader"],
             "setsAfter": ["factory-reader", "kms-deployer"],
+            "rolesGranted": ["realm role kms-admin"],
+            "rolesRemoved": [],
             "outcome": "succeeded",
             "message": None,
         }
@@ -141,6 +145,8 @@ async def test_the_migration_makes_the_table(fresh_database):
         "action",
         "sets_before",
         "sets_after",
+        "roles_granted",
+        "roles_removed",
         "outcome",
         "message",
     ]
@@ -175,4 +181,5 @@ def test_a_superusers_changes_are_listed_newest_first_through_the_api(fresh_data
         ["factory-reader"],
         ["factory-reader", "kms-deployer"],
     )
-    assert refused.status_code == 401
+    assert (roles["rolesGranted"], roles["rolesRemoved"]) == (["realm role kms-admin"], [])
+    assert refused.status_code == 403  # signed in, but without the role

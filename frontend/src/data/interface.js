@@ -312,7 +312,8 @@ export const INGEST_STATES = ['queued', 'processing', 'done', 'failed']
  */
 
 const user = { username: 'string', name: 'string', email: 'string' }
-// Whether the operator may manage users (the realm role `manageUsersRole`, Tenant-Admin); optional for older backends.
+// What the operator may do with the factory's data, and which roles may, and whether they may manage users (the
+// realm role `manageUsersRole`, Tenant-Admin); optional for older backends.
 const sessionRights = {
   mayReadData: { $optional: '?boolean' }, readRole: { $optional: '?string' }, mayWriteData: { $optional: '?boolean' }, writeRole: { $optional: '?string' },
   mayManageUsers: { $optional: '?boolean' }, manageUsersRole: { $optional: '?string' },
@@ -324,6 +325,8 @@ const roleRef = { role: 'string', client: '?string', label: 'string' }
 const managedUser = {
   id: 'string', username: 'string', firstName: '?string', lastName: '?string', email: '?string',
   enabled: 'boolean', passwordChangePending: 'boolean', tenantAdmin: 'boolean',
+  // Not to be changed in XANA: a tenant superuser, a holder of a realm-management role, or the caller.
+  readOnly: 'boolean',
   // `missing`: the roles of a partial set the user lacks, as they read (`Factory-Admin on fuseki`).
   roleSets: [{ set: 'string', status: { $enum: ROLE_SET_STATES }, missing: ['string'] }],
 }
@@ -644,6 +647,8 @@ export const SHAPES = {
       actions: [{
         at: 'date', operatorId: '?string', operatorUsername: '?string', targetId: '?string', targetUsername: '?string',
         action: { $enum: USER_ACTIONS }, setsBefore: { $optional: ['string'] }, setsAfter: { $optional: ['string'] },
+        // The roles mapped and unmapped, as they read (`Factory-Admin on scorpio`); older records lack them.
+        rolesGranted: { $optional: ['string'] }, rolesRemoved: { $optional: ['string'] },
         outcome: { $enum: USER_ACTION_OUTCOMES }, message: '?string',
       }],
       detail: '?string',

@@ -31,6 +31,7 @@ from app.users.keycloak_admin import NOT_ALLOWED, UNREACHABLE
 from app.users.service import INSTALLER, NO_CLIENT, SIGN_IN_OFF, temporary_password
 from tests.conftest import make_settings
 from tests.users_support import (
+    ADMIN,
     ADMIN_SECRET,
     HEADER,
     KEYCLOAK_BODY,
@@ -107,6 +108,8 @@ def test_a_factory_admin_is_refused_and_the_refusal_is_recorded(realm, log):
         "targetUsername": None,
         "setsBefore": None,
         "setsAfter": None,
+        "rolesGranted": [],
+        "rolesRemoved": [],
         "outcome": "refused",
         "message": NOT_SUPERUSER,
     }
@@ -213,6 +216,7 @@ def test_each_user_with_its_details_and_role_sets(tenant, realm):
         "enabled": False,
         "passwordChangePending": True,
         "tenantAdmin": False,
+        "readOnly": False,
         "roleSets": {
             "factory-admin": {"state": "partial", "missing": ["Factory-Admin on fuseki"]},
             "factory-reader": {"state": "partial", "missing": ["Factory-Reader on scorpio"]},
@@ -220,7 +224,14 @@ def test_each_user_with_its_details_and_role_sets(tenant, realm):
         },
     }
     assert listed["tenant"]["tenantAdmin"] is True and listed["other-tenant"]["tenantAdmin"] is True
-    assert listed["reader"]["tenantAdmin"] is False
+    assert listed["tenant"]["readOnly"] is True and listed["other-tenant"]["readOnly"] is True
+    assert listed["reader"]["tenantAdmin"] is False and listed["reader"]["readOnly"] is False
+
+
+def test_a_realm_administrator_is_listed_read_only(tenant, realm):
+    realm.add_user("installer", clients={"realm-management": ("manage-users", "view-users")})
+    listed = {u["username"]: u for u in tenant.get("/api/users", params={"max": 100}).json()["users"]}
+    assert (listed["installer"]["tenantAdmin"], listed["installer"]["readOnly"]) == (False, True)
 
 
 def test_service_accounts_are_not_listed_and_not_found(tenant, realm):
@@ -257,6 +268,7 @@ def test_create_a_reader(tenant, realm, log):
         "enabled": True,
         "passwordChangePending": True,
         "tenantAdmin": False,
+        "readOnly": False,
         "roleSets": {
             "factory-admin": {"state": "none", "missing": ["Factory-Admin on scorpio", "Factory-Admin on fuseki"]},
             "factory-reader": {"state": "held", "missing": []},
@@ -277,7 +289,14 @@ def test_create_a_reader(tenant, realm, log):
         "succeeded",
     )
     assert (entry["setsBefore"], entry["setsAfter"]) == ([], ["factory-reader"])
+    assert entry["rolesGranted"] == ["Factory-Reader on scorpio", "Factory-Reader on fuseki"]
+    assert entry["rolesRemoved"] == []
     assert (entry["operatorId"], entry["operatorUsername"]) == ("id-tenant", "tenant")
+    # The user first, then its roles, looked up for it: never the realm's roles or clients.
+    paths = [(m, p.removeprefix(ADMIN)) for m, p, _ in realm.admin_requests()]
+    created = paths.index(("POST", "/users"))
+    assert all(i > created for i, (_, p) in enumerate(paths) if "available" in p)
+    assert not [p for _, p in paths if p.startswith(("/roles", "/clients"))]
 
 
 def test_the_temporary_password_is_20_secure_letters_and_digits(monkeypatch):
@@ -381,16 +400,25 @@ def test_a_half_made_user_that_cant_be_deleted_is_named(tenant, realm, log):
     assert records(log)[-1]["outcome"] == "failed"
 
 
-def test_a_missing_kms_role_refuses_the_creation_before_anything_changes(log):
+def test_a_missing_kms_role_deletes_the_new_user_again(log):
     realm = AdminRealm(realm_roles=("Tenant-Admin",))
     with TestClient(users_app(realm)) as client:
         sign_in(client, "tenant")
-        count = len(realm.users)
-        answer = client.post("/api/users", json={**ANNA, "roleSets": ["kms-deployer"]}, headers=HEADER)
+        users_before = set(realm.users)
+        answer = client.post(
+            "/api/users", json={**ANNA, "roleSets": ["factory-reader", "kms-deployer"]}, headers=HEADER
+        )
     assert answer.status_code == 409
-    assert answer.json()["error"]["message"] == "The realm lacks the realm role kms-admin."
-    assert len(realm.users) == count and not [r for r in realm.admin_requests() if r[0] != "GET"]
-    assert records(log)[-1]["outcome"] == "refused"
+    assert answer.json()["error"] == {
+        "kind": "conflict",
+        "message": "The user was created, but it could not be given KMS deployer: "
+        "The realm lacks the realm role kms-admin. It was deleted again.",
+    }
+    assert set(realm.users) == users_before
+    entry = records(log)[-1]
+    assert (entry["outcome"], entry["targetUsername"]) == ("failed", "anna")
+    # What was granted before the missing role, to the user deleted again, is on record too.
+    assert entry["rolesGranted"] == ["Factory-Reader on scorpio", "Factory-Reader on fuseki"]
 
 
 # Change roles ----------------------------------------------------------------------------------------------------
@@ -463,6 +491,39 @@ def test_a_removal_refused_after_the_additions_says_so(tenant, realm, log):
     assert answer.json()["error"]["message"] == f"{NOT_ALLOWED} Some roles were changed before this."
     entry = records(log)[-1]
     assert entry["outcome"] == "failed" and entry["setsAfter"] == ["factory-admin", "factory-reader"]
+    assert entry["rolesGranted"] == ["Factory-Admin on scorpio", "Factory-Admin on fuseki"]
+    assert entry["rolesRemoved"] == []
+
+
+def test_every_grant_and_removal_is_recorded(tenant, realm, log):
+    anna = realm.add_user("anna", clients=BOTH_READER)
+    answer = tenant.put(f"/api/users/{anna}/roles", json={"roleSets": ["kms-deployer"]}, headers=HEADER)
+    assert answer.status_code == 200, answer.text
+    entry = records(log)[-1]
+    assert entry["rolesGranted"] == ["realm role kms-admin"]
+    assert entry["rolesRemoved"] == ["Factory-Reader on scorpio", "Factory-Reader on fuseki"]
+    listed = tenant.get("/api/users/actions").json()
+    assert listed["actions"] == [] and listed["detail"]  # no memory database here: the log line is the record
+
+
+def test_a_grant_that_fails_half_way_records_what_was_granted(tenant, realm, log):
+    anna = realm.add_user("anna")
+    realm.fail("POST", r"/users/.*/role-mappings/clients/uuid-fuseki", 403)
+    answer = tenant.put(f"/api/users/{anna}/roles", json={"roleSets": ["factory-admin"]}, headers=HEADER)
+    assert answer.status_code == 503
+    entry = records(log)[-1]
+    assert (entry["outcome"], entry["rolesGranted"]) == ("failed", ["Factory-Admin on scorpio"])
+    assert realm.held(anna) == {("scorpio", "Factory-Admin")}
+
+
+def test_a_role_held_already_is_not_mapped_again(tenant, realm, log):
+    anna = realm.add_user("anna", clients={"scorpio": ("Factory-Admin",)})
+    answer = tenant.put(f"/api/users/{anna}/roles", json={"roleSets": ["factory-admin"]}, headers=HEADER)
+    assert answer.status_code == 200, answer.text
+    assert [(p.rsplit("/", 1)[-1], [r["name"] for r in b]) for _, p, b in realm.mapping_requests()] == [
+        ("uuid-fuseki", ["Factory-Admin"])
+    ]
+    assert records(log)[-1]["rolesGranted"] == ["Factory-Admin on fuseki"]
 
 
 def test_a_refused_first_addition_is_failed_without_changes(tenant, realm, log):

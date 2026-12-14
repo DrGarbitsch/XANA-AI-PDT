@@ -162,6 +162,19 @@ describe('Users area', () => {
       'Roles… (john.smith)', 'Disable (john.smith)', 'Reset password… (john.smith)', 'Delete… (john.smith)',
     ])
   })
+
+  test('a user the backend lists as read-only, such as a realm administrator, has no controls', async () => {
+    const listUsers = users.listUsers
+    vi.spyOn(users, 'listUsers').mockImplementation(async (...args) => {
+      const answer = await listUsers(...args)
+      return { ...answer, users: answer.users.map((u) => (u.username === 'john.smith' ? { ...u, readOnly: true } : u)) }
+    })
+    openAs()
+    const theirs = await row('john.smith')
+    expect(within(theirs).getByText('Managed by the installer.')).toBeVisible()
+    expect(within(theirs).queryByRole('button')).not.toBeInTheDocument()
+    expect(within(await row('mary.smith')).getAllByRole('button')).toHaveLength(4)
+  })
 })
 
 describe('create a user', () => {

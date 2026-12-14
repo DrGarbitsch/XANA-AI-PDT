@@ -149,7 +149,9 @@ function UserTable({ answer, onDialog, onChanged }) {
               <td>
                 {user.tenantAdmin
                   ? <span className="muted">Tenant superusers are managed by the installer.</span>
-                  : <UserControls user={user} state={rowState[user.id]} onDialog={onDialog} onToggle={() => toggle(user)} />}
+                  : user.readOnly
+                    ? <span className="muted">Managed by the installer.</span>
+                    : <UserControls user={user} state={rowState[user.id]} onDialog={onDialog} onToggle={() => toggle(user)} />}
               </td>
             </tr>
           ))}

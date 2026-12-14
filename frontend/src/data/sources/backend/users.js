@@ -45,6 +45,8 @@ export function userFromBackend(u) {
     enabled: u.enabled,
     passwordChangePending: u.passwordChangePending,
     tenantAdmin: u.tenantAdmin,
+    // Not to be changed in XANA: a tenant superuser, a realm administrator or the caller. Older answers lack it.
+    readOnly: Boolean(u.readOnly ?? u.tenantAdmin),
     roleSets: userSets(u.roleSets),
   }
 }

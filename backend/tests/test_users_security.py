@@ -239,3 +239,93 @@ def test_the_caller_cant_change_themselves_even_when_the_realm_says_otherwise():
         answer = client.post("/api/users/id-tenant/disable", headers=HEADER)
     assert answer.json()["error"] == {"kind": "conflict", "message": INSTALLER}
     assert _changes_sent(realm) == []
+
+
+# (d) Holders of a realm-management role, and a caller without a `sub` ---------------------------------------------
+
+REALM_ADMIN = "This user administers the realm and is managed by the installer."
+
+
+@pytest.mark.parametrize(("method", "template", "body"), CHANGES)
+@pytest.mark.parametrize("held", [("view-users",), ("manage-users", "query-users"), ("realm-admin",)])
+def test_a_holder_of_a_realm_management_role_cant_be_changed(method, template, body, held):
+    """The installer's realm user holds manage-users directly: XANA must not change it, nor any other holder."""
+    realm = AdminRealm()
+    realm.accept_any_mapping = True
+    target_id = realm.add_user("installer", clients={"realm-management": held, "scorpio": ("Factory-Admin",)})
+    before = (dict(realm.users[target_id]), realm.held(target_id))
+    with TestClient(users_app(realm)) as client:
+        sign_in(client, "tenant")
+        payload = {"confirm": "installer"} if body == "confirm" else body
+        answer = call(client, method, template, target_id, payload)
+    assert answer.status_code == 409, answer.text
+    assert answer.json()["error"] == {"kind": "conflict", "message": REALM_ADMIN}
+    assert _changes_sent(realm) == []
+    assert (realm.users[target_id], realm.held(target_id)) == before
+
+
+def test_a_realm_management_role_held_only_through_a_composite_is_not_one_held_directly():
+    """Only a direct role of realm-management makes a user the installer's: a realm role that merely contains
+    one, as default-roles does for every user, doesn't."""
+    realm = AdminRealm()
+    anna = realm.add_user("anna", realm=("default-roles-iff",))
+    with TestClient(users_app(realm)) as client:
+        sign_in(client, "tenant")
+        answer = client.post(f"/api/users/{anna}/disable", headers=HEADER)
+    assert answer.status_code == 200, answer.text
+
+
+@pytest.mark.parametrize(("method", "template"), [r for r in ROUTES if r[0] != "GET"])
+def test_a_caller_whose_token_names_no_subject_is_refused_every_change(method, template, monkeypatch):
+    import tests.users_support as support
+
+    monkeypatch.setitem(support.OPERATORS, "tenant", {**support.TENANT_ADMIN, "sub": None})
+    realm = AdminRealm()
+    somebody = realm.add_user("somebody", user_id="id-somebody")
+    with TestClient(users_app(realm)) as client:
+        sign_in(client, "tenant")
+        answer = call(client, method, template, somebody)
+        assert client.get("/api/users").status_code == 200  # reading stays
+    assert answer.status_code == 409, answer.text
+    assert answer.json()["error"]["kind"] == "conflict"
+    assert "doesn't name the operator" in answer.json()["error"]["message"]
+    assert _changes_sent(realm) == []
+
+
+def test_the_last_check_before_a_mapping_refuses_a_role_outside_the_sets():
+    """Even when a role outside the sets reached the mapping step, it is not sent."""
+    import asyncio
+
+    import httpx
+
+    from app.errors import Refused
+    from app.users.keycloak_admin import KeycloakAdmin
+    from app.users.record import UserAdminLog
+    from app.users.roles import RoleRef
+    from app.users.service import Act, UserManagement
+    from tests.conftest import make_settings
+    from tests.users_support import ADMIN_CLIENT, ADMIN_SECRET, URL
+
+    settings = make_settings(
+        keycloak_url=URL, keycloak_user_admin_client_id=ADMIN_CLIENT, keycloak_user_admin_client_secret=ADMIN_SECRET
+    )
+    realm = AdminRealm()
+    realm.accept_any_mapping = True
+    anna = realm.add_user("anna")
+    users = UserManagement(
+        settings, KeycloakAdmin(settings, transport=httpx.MockTransport(realm)), UserAdminLog(None), True
+    )
+
+    async def map_outside(role: RoleRef, client_uuid: str | None) -> None:
+        async with users.admin.connect() as kc:
+            await users._add(kc, Act("roles"), anna, [(role, client_uuid, {"id": "x", "name": role.name})])
+
+    for role, client_uuid in [
+        (RoleRef("Tenant-Admin"), None),
+        (RoleRef("manage-users", "realm-management"), "uuid-realm-management"),
+        (RoleRef("Factory-Writer", "scorpio"), "uuid-scorpio"),
+    ]:
+        with pytest.raises(Refused) as refused:
+            asyncio.run(map_outside(role, client_uuid))
+        assert refused.value.kind == "invalid" and role.label in refused.value.message
+    assert realm.mapping_requests() == []

@@ -92,7 +92,7 @@ function view(u) {
     return { set: s.id, status, missing: status === 'partial' ? missing.map(label) : [] }
   })
   const { roles: _roles, ...rest } = u
-  return structuredClone({ ...rest, roleSets })
+  return structuredClone({ ...rest, readOnly: rest.tenantAdmin, roleSets })
 }
 
 const setsHeld = (u) => view(u).roleSets.filter((s) => s.status === 'held').map((s) => s.set)

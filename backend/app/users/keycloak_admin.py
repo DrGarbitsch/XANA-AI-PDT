@@ -16,8 +16,10 @@
 """Keycloak's admin API, as the service account of the user management client (`KEYCLOAK_USER_ADMIN_CLIENT_ID`).
 
 The client's token is requested with the client-credentials grant and kept in memory until 30 seconds before it
-runs out. It never leaves this module. Keycloak's answers are mapped to XANA's refusals (design 9); its error text is
-never passed on or logged, and neither is a token, the client's secret or a password sent here.
+runs out. It never leaves this module. The client's service account holds only `realm-management` `manage-users`, so
+roles are found among those a user may still be given, never by reading the realm's roles or clients (design 4).
+Keycloak's answers are mapped to XANA's refusals (design 9); its error text is never passed on or logged, and neither
+is a token, the client's secret or a password sent here.
 """
 
 from __future__ import annotations
@@ -27,7 +29,7 @@ import contextlib
 import logging
 import time
 from collections.abc import AsyncIterator, Callable
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import quote
 
 import httpx
@@ -39,10 +41,20 @@ log = logging.getLogger(__name__)
 
 TIMEOUT_S = 10
 TOKEN_MARGIN_S = 30
+# The admin console's search for client roles a user may be given: entries per page, and pages at most.
+AVAILABLE_PAGE = 100
+AVAILABLE_PAGES = 10
 UNREACHABLE = "The identity provider could not be reached."
 NOT_ALLOWED = "The user management client may not do this."
 NO_USER = "There is no such user."
 _FIELDS = {"username": "username", "email": "e-mail", "firstName": "first name", "lastName": "last name"}
+
+
+class AvailableClientRole(NamedTuple):
+    """A client role a user may be given: the client's internal id and the role as a mapping names it."""
+
+    client_uuid: str
+    role: dict[str, Any]
 
 
 def _unexpected(status: int) -> Refused:
@@ -261,22 +273,34 @@ class AdminConnection:
 
     # Roles ------------------------------------------------------------------------------------------------------
 
-    async def client(self, client_id: str) -> str:
-        """The internal id of the client with this client ID."""
-        response = await self._expect("GET", "/clients", 200, params={"clientId": client_id})
-        for client in self._json(response, list):
-            if isinstance(client, dict) and client.get("clientId") == client_id and isinstance(client.get("id"), str):
-                return client["id"]
-        raise conflict(f"The realm has no client {client_id}.")
+    async def available_realm_roles(self, user_id: str) -> list[dict[str, Any]]:
+        """The realm roles the user doesn't hold directly and this client may map: `{"id", "name"}` each."""
+        path = f"{self._user(user_id)}/role-mappings/realm/available"
+        roles = self._json(await self._expect("GET", path, 200, not_found(NO_USER)), list)
+        return [_role(r) for r in roles if isinstance(r, dict) and isinstance(r.get("name"), str)]
 
-    async def client_role(self, client_uuid: str, client_id: str, name: str) -> dict[str, Any]:
-        missing = conflict(f"The realm lacks the role {name} on client {client_id}.")
-        path = f"/clients/{quote(client_uuid, safe='')}/roles/{quote(name, safe='')}"
-        return _role(self._json(await self._expect("GET", path, 200, missing), dict))
-
-    async def realm_role(self, name: str) -> dict[str, Any]:
-        missing = conflict(f"The realm lacks the realm role {name}.")
-        return _role(self._json(await self._expect("GET", f"/roles/{quote(name, safe='')}", 200, missing), dict))
+    async def available_client_role(self, user_id: str, client_id: str, name: str) -> AvailableClientRole | None:
+        """The client role `name` of the client `client_id`, when the user doesn't hold it directly and this client
+        may map it: found through the admin console's own search, which needs no right to read clients. None when
+        it isn't listed."""
+        path = f"/ui-ext/available-roles/users/{quote(user_id, safe='')}"
+        for page in range(AVAILABLE_PAGES):
+            params = {"first": page * AVAILABLE_PAGE, "max": AVAILABLE_PAGE, "search": name}
+            entries = self._json(await self._expect("GET", path, 200, not_found(NO_USER), params=params), list)
+            for entry in entries:
+                if (
+                    isinstance(entry, dict)
+                    and entry.get("client") == client_id
+                    and entry.get("role") == name
+                    and isinstance(entry.get("id"), str)
+                    and isinstance(entry.get("clientId"), str)
+                ):
+                    # `clientId` of an entry is the client's internal id, which the mapping's path takes.
+                    return AvailableClientRole(entry["clientId"], {"id": entry["id"], "name": name})
+            if len(entries) < AVAILABLE_PAGE:
+                return None
+        log.warning("The roles named %s did not fit into %d pages of the identity provider.", name, AVAILABLE_PAGES)
+        return None
 
     async def mappings(self, user_id: str) -> dict[str, Any]:
         """The user's direct role mappings: `{"realm": [role], "clients": {client ID: {"id", "roles": [role]}}}`."""

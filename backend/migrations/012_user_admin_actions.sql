@@ -16,7 +16,8 @@
 -- Every change and refusal of user management in XANA (tenant-user-management): who (the operator's id and
 -- username), when, whom (the target's id and username, null when unknown), the action (create, roles, disable,
 -- enable, reset_password, delete), the role sets held in full before and after (ids, null where they don't apply),
--- the outcome (succeeded, failed, refused) and a failure's message. Never a password or token.
+-- every role granted and removed (as they read, such as "Factory-Admin on scorpio"), the outcome (succeeded,
+-- failed, refused) and a failure's message. Never a password or token.
 CREATE TABLE IF NOT EXISTS user_admin_actions (
     id                BIGSERIAL PRIMARY KEY,
     at                TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -27,6 +28,8 @@ CREATE TABLE IF NOT EXISTS user_admin_actions (
     action            TEXT NOT NULL,
     sets_before       JSONB,
     sets_after        JSONB,
+    roles_granted     JSONB NOT NULL DEFAULT '[]',
+    roles_removed     JSONB NOT NULL DEFAULT '[]',
     outcome           TEXT NOT NULL,
     message           TEXT
 );

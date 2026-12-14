@@ -178,33 +178,61 @@ async def test_mappings_of_a_user_without_any():
         assert await kc.mappings(uid) == {"realm": [], "clients": {}}
 
 
-async def test_roles_and_clients_are_found_by_name():
+async def test_roles_are_found_among_those_the_user_may_be_given():
+    realm = AdminRealm()
+    uid = realm.add_user("anna", realm=("kms-admin",), clients={"scorpio": ("Factory-Reader",)})
+    async with admin(realm).connect() as kc:
+        realm_roles = {r["name"]: r for r in await kc.available_realm_roles(uid)}
+        assert realm_roles["Tenant-Admin"] == {"id": "realm-Tenant-Admin", "name": "Tenant-Admin"}
+        assert "kms-admin" not in realm_roles  # held directly
+        found = await kc.available_client_role(uid, "fuseki", "Factory-Reader")
+        assert found == ("uuid-fuseki", {"id": "fuseki-Factory-Reader", "name": "Factory-Reader"})
+        assert await kc.available_client_role(uid, "scorpio", "Factory-Reader") is None  # held directly
+        assert await kc.available_client_role(uid, "fuseki", "Factory-Writer") is None  # not in the realm
+        assert await kc.available_client_role(uid, "knowledge", "Factory-Reader") is None  # no such client
+    searched = [(p, q) for m, p, q in realm.requests if "/ui-ext/" in p]
+    assert searched and all(p == f"/auth/admin/realms/iff/ui-ext/available-roles/users/{uid}" for p, _ in searched)
+    # Neither the realm's roles nor its clients are read: the client holds only manage-users.
+    assert not [p for _, p, _ in realm.admin_requests() if p.split("/")[5] in ("roles", "clients")]
+
+
+async def test_client_roles_are_searched_page_by_page(monkeypatch):
+    import app.users.keycloak_admin as keycloak_admin
+
+    monkeypatch.setattr(keycloak_admin, "AVAILABLE_PAGE", 2)
+    realm = AdminRealm()
+    for n in range(5):
+        realm.add_client(f"a-{n}", "Factory-Reader")
+    uid = realm.add_user("anna")
+    pages = []
+    realm_call = realm.__call__
+
+    def recording(request):
+        if "/ui-ext/" in request.url.path:
+            pages.append(dict(request.url.params))
+        return realm_call(request)
+
+    async with KeycloakAdmin(admin(realm)._s, transport=httpx.MockTransport(recording)).connect() as kc:
+        found = await kc.available_client_role(uid, "scorpio", "Factory-Reader")
+    assert found == ("uuid-scorpio", {"id": "scorpio-Factory-Reader", "name": "Factory-Reader"})
+    assert [p["first"] for p in pages] == ["0", "2", "4", "6"]
+    assert {(p["max"], p["search"]) for p in pages} == {("2", "Factory-Reader")}
+
+
+async def test_reading_the_realms_roles_or_clients_is_refused_to_the_client():
+    """The fake refuses what Keycloak refuses to manage-users alone, so a test fails if XANA reads them again."""
     realm = AdminRealm()
     async with admin(realm).connect() as kc:
-        assert await kc.client("fuseki") == "uuid-fuseki"
-        assert (await kc.client_role("uuid-fuseki", "fuseki", "Factory-Reader"))["id"] == "fuseki-Factory-Reader"
-        assert (await kc.realm_role("kms-admin"))["id"] == "realm-kms-admin"
-
-
-async def test_missing_roles_and_clients_are_conflicts_naming_them():
-    realm = AdminRealm(realm_roles=("Tenant-Admin",))
-    async with admin(realm).connect() as kc:
-        with pytest.raises(Refused) as refused:
-            await kc.realm_role("kms-admin")
-        assert refused.value.kind == "conflict"
-        assert refused.value.message == "The realm lacks the realm role kms-admin."
-        with pytest.raises(Refused) as refused:
-            await kc.client_role("uuid-fuseki", "fuseki", "Factory-Writer")
-        assert refused.value.message == "The realm lacks the role Factory-Writer on client fuseki."
-        with pytest.raises(Refused) as refused:
-            await kc.client("knowledge")
-        assert refused.value.message == "The realm has no client knowledge."
+        for path in ("/roles/kms-admin", "/clients"):
+            with pytest.raises(Refused) as refused:
+                await kc._expect("GET", path, 200)
+            assert (refused.value.kind, refused.value.message) == ("unavailable", NOT_ALLOWED)
 
 
 async def test_an_unknown_user_is_not_found():
     realm = AdminRealm()
     async with admin(realm).connect() as kc:
-        for call in (kc.user, kc.mappings, kc.effective_realm_roles, kc.logout, kc.delete):
+        for call in (kc.user, kc.mappings, kc.effective_realm_roles, kc.available_realm_roles, kc.logout, kc.delete):
             with pytest.raises(Refused) as refused:
                 await call("no-such-user")
             assert refused.value.kind == "not_found", call
@@ -225,12 +253,13 @@ async def test_create_reset_update_map_logout_and_delete(debug_log):
         assert realm.passwords[uid] == ("Temp0rary-pw-value", True)
         await kc.update(uid, {**realm.users[uid], "enabled": False})
         assert realm.users[uid]["enabled"] is False
-        reader = await kc.client_role("uuid-scorpio", "scorpio", "Factory-Reader")
-        await kc.add_client_roles(uid, "uuid-scorpio", [reader])
-        await kc.add_realm_roles(uid, [await kc.realm_role("kms-admin")])
+        client_uuid, reader = await kc.available_client_role(uid, "scorpio", "Factory-Reader")
+        kms = next(r for r in await kc.available_realm_roles(uid) if r["name"] == "kms-admin")
+        await kc.add_client_roles(uid, client_uuid, [reader])
+        await kc.add_realm_roles(uid, [kms])
         assert realm.held(uid) == {("scorpio", "Factory-Reader"), (None, "kms-admin")}
-        await kc.remove_client_roles(uid, "uuid-scorpio", [reader])
-        await kc.remove_realm_roles(uid, [await kc.realm_role("kms-admin")])
+        await kc.remove_client_roles(uid, client_uuid, [reader])
+        await kc.remove_realm_roles(uid, [kms])
         assert realm.held(uid) == set()
         await kc.logout(uid)
         assert realm.logged_out == [uid]

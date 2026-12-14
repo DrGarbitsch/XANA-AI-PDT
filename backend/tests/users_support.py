@@ -54,8 +54,12 @@ def _id() -> str:
 
 
 class AdminRealm:
-    """The realm as the user management client sees it. `accept_any_mapping` makes it map any role, even one it
-    doesn't know (as `manage-users` would for the roles the client holds): only XANA's allowlist stands then."""
+    """The realm as the user management client sees it, whose service account holds only `realm-management`
+    `manage-users`: it reads users and their role mappings, lists the roles a user may still be given (realm roles,
+    and client roles through the admin console's search) and maps them, but reading the realm's roles or clients is
+    refused with 403, as Keycloak refuses it without `view-realm` and `view-clients`. `accept_any_mapping` makes it
+    map any role, even one it doesn't know (as `manage-users` would for the roles the client holds): only XANA's
+    allowlist stands then."""
 
     def __init__(self, realm_roles: tuple[str, ...] = ("Tenant-Admin", "kms-admin", "default-roles-iff")) -> None:
         self.realm_roles: dict[str, dict[str, Any]] = {}
@@ -193,16 +197,13 @@ class AdminRealm:
             return httpx.Response(200, json=len([u for u in self.users.values() if self._matches(u, search)]))
         if parts == ["users"] and method == "POST":
             return self._create(body)
-        if parts == ["clients"] and method == "GET":
-            wanted = params.get("clientId")
-            return httpx.Response(200, json=[c for c in self.clients.values() if c["clientId"] == wanted])
-        if len(parts) == 4 and parts[0] == "clients" and parts[2] == "roles" and method == "GET":
-            client = next((c for c, rep in self.clients.items() if rep["id"] == parts[1]), None)
-            role = self.client_roles.get(client or "", {}).get(parts[3])
-            return httpx.Response(200, json=role) if role else self._missing("Could not find role")
-        if len(parts) == 2 and parts[0] == "roles" and method == "GET":
-            role = self.realm_roles.get(parts[1])
-            return httpx.Response(200, json=role) if role else self._missing("Could not find role")
+        if parts[0] in ("clients", "roles"):
+            # Without view-clients and view-realm.
+            return httpx.Response(403, json={"error": "unknown_error", "detail": KEYCLOAK_BODY})
+        if parts[:3] == ["ui-ext", "available-roles", "users"] and len(parts) == 4 and method == "GET":
+            if parts[3] not in self.users:
+                return self._missing("User not found")
+            return httpx.Response(200, json=self._available_client_roles(parts[3], params))
         if parts[0] != "users" or len(parts) < 2:
             return self._missing("unknown path")
         uid = parts[1]
@@ -229,6 +230,9 @@ class AdminRealm:
             return httpx.Response(204)
         if rest == ["role-mappings"] and method == "GET":
             return httpx.Response(200, json=self._mappings(uid))
+        if rest == ["role-mappings", "realm", "available"] and method == "GET":
+            held = self.realm_mappings[uid]
+            return httpx.Response(200, json=[rep for name, rep in self.realm_roles.items() if name not in held])
         if rest == ["role-mappings", "realm", "composite"] and method == "GET":
             return httpx.Response(
                 200, json=[self.realm_roles[r] for r in self._effective(uid) if r in self.realm_roles]
@@ -241,6 +245,20 @@ class AdminRealm:
                 return self._missing("Client not found")
             return self._map(uid, client, body, method)
         return self._missing("unknown path")
+
+    def _available_client_roles(self, uid: str, params: dict[str, str]) -> list[dict[str, Any]]:
+        """As Keycloak's admin console's search: the client roles the user doesn't hold directly, whose role name or
+        client ID contains the search text, a page at a time, the client's internal id as `clientId`."""
+        search = params.get("search", "").lower()
+        first, most = int(params.get("first", 0)), int(params.get("max", 10))
+        entries = [
+            {"id": rep["id"], "role": name, "client": client, "clientId": self.clients[client]["id"], "description": ""}
+            for client in sorted(self.client_roles)
+            for name, rep in sorted(self.client_roles[client].items())
+            if name not in self.client_mappings[uid].get(client, set())
+            and (search in name.lower() or search in client.lower())
+        ]
+        return entries[first : first + most]
 
     @staticmethod
     def _missing(why: str) -> httpx.Response:

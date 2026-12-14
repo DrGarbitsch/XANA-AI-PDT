@@ -16,8 +16,9 @@
 """The lifecycle of a realm user, as a tenant superuser manages it (design 5 and 6).
 
 Who may ask is checked by the routes (`app.api.users`) before anything here runs. Here: the target may be managed
-(not a service account, not a tenant superuser, not the caller), the role sets, and Keycloak's admin calls. Each
-change fills an `Act` as it goes, so the record says whom it concerned and what was done when it fails half way.
+(not a service account, not a tenant superuser, not a holder of a `realm-management` role, not the caller), the role
+sets, and Keycloak's admin calls. Each change fills an `Act` as it goes, so the record says whom it concerned and what
+was done, every role granted and removed, also when it fails half way.
 """
 
 from __future__ import annotations
@@ -34,7 +35,9 @@ from app.errors import Refused, conflict, invalid, not_found
 from app.users.keycloak_admin import NO_USER, AdminConnection, KeycloakAdmin
 from app.users.record import UserAdminLog
 from app.users.roles import (
+    Resolved,
     RoleRef,
+    assignable,
     held_roles,
     held_sets,
     parse_role_sets,
@@ -51,6 +54,13 @@ PASSWORD_LENGTH = 20
 PASSWORD_ALPHABET = string.ascii_letters + string.digits
 UPDATE_PASSWORD = "UPDATE_PASSWORD"  # noqa: S105 - the name of a required action
 INSTALLER = "Tenant superusers are managed by the installer."
+REALM_ADMIN = "This user administers the realm and is managed by the installer."
+NO_SUBJECT = (
+    "The sign-in token doesn't name the operator (no sub), so user management can't tell them from the users they "
+    "would change."
+)
+# The client whose roles administer the realm: their holders are the installer's, never XANA's to change.
+REALM_MANAGEMENT = "realm-management"
 NO_CLIENT = "User management is not configured: the user management client is not set up."
 SIGN_IN_OFF = "User management is not configured: sign-in is off."
 # Users listed at once, each with two admin calls.
@@ -83,7 +93,9 @@ class Act:
     sets_after: list[str] | None = None
     # Something was changed at the identity provider: a failure after it is `failed`, not `refused`.
     changed: bool = False
-    done: list[str] = field(default_factory=list)
+    # Every role mapped and unmapped, as it reads (`Factory-Admin on scorpio`), as each call succeeded.
+    granted: list[str] = field(default_factory=list)
+    removed: list[str] = field(default_factory=list)
 
 
 @dataclass
@@ -119,7 +131,9 @@ class UserManagement:
 
     # Reading ------------------------------------------------------------------------------------------------------
 
-    def _view(self, user: dict[str, Any], held: set[RoleRef], superuser: bool) -> dict[str, Any]:
+    def _view(
+        self, user: dict[str, Any], held: set[RoleRef], superuser: bool, realm_admin: bool = False
+    ) -> dict[str, Any]:
         required = user.get("requiredActions")
         return {
             "id": user.get("id"),
@@ -130,6 +144,8 @@ class UserManagement:
             "enabled": bool(user.get("enabled")),
             "passwordChangePending": isinstance(required, list) and UPDATE_PASSWORD in required,
             "tenantAdmin": superuser,
+            # XANA changes neither a tenant superuser nor a holder of a realm-management role (design 6).
+            "readOnly": superuser or realm_admin,
             "roleSets": set_states(self.sets, held),
         }
 
@@ -145,7 +161,9 @@ class UserManagement:
                 async with limit:
                     mappings = await kc.mappings(user["id"])
                     effective = await kc.effective_realm_roles(user["id"])
-                return self._view(user, held_roles(mappings), self.tenant_admin_role in effective)
+                return self._view(
+                    user, held_roles(mappings), self.tenant_admin_role in effective, administers(mappings)
+                )
 
             users = await asyncio.gather(*(one(u) for u in page))
         return {
@@ -175,7 +193,8 @@ class UserManagement:
 
     async def _target(self, kc: AdminConnection, act: Act, user_id: str, caller_id: str | None) -> _Target:
         """The user a change is for, once it may be changed: not a service account (not found), not a tenant
-        superuser and not the caller (conflict)."""
+        superuser, directly or through a composite, not the caller by their token's `sub`, and not a holder of a
+        `realm-management` role (conflict)."""
         user = await kc.user(user_id)
         if user.get("serviceAccountClientId"):
             raise not_found(NO_USER)
@@ -183,6 +202,8 @@ class UserManagement:
         if user_id == caller_id or self.tenant_admin_role in await kc.effective_realm_roles(user_id):
             raise conflict(INSTALLER)
         mapped = await kc.mappings(user_id)
+        if administers(mapped):
+            raise conflict(REALM_ADMIN)
         held = held_roles(mapped)
         act.sets_before = held_sets(self.sets, held)
         return _Target(user, mapped, held)
@@ -213,17 +234,20 @@ class UserManagement:
         act.target_username = values["username"].lower()
         act.sets_before, act.sets_after = [], [s.id for s in chosen]
         async with self.admin.connect() as kc:
-            # Every role first: a role missing in the realm changes nothing.
-            resolved = await resolve(kc, [r for s in chosen for r in s.roles])
             user_id = await kc.create({**values, "enabled": True, "requiredActions": [UPDATE_PASSWORD]})
             act.target_id, act.changed = user_id, True
             password = temporary_password()
             step = "its temporary password could not be set"
             try:
                 await kc.reset_password(user_id, password)
+                # The roles are looked up for the new user, among those it may be given: a role missing in the realm
+                # deletes the user again, as any later failure does.
+                held: set[RoleRef] = set()
                 for role_set in chosen:
                     step = f"it could not be given {role_set.name}"
-                    await _add(kc, user_id, [r for r in resolved if r[0] in role_set.roles])
+                    wanted = [r for r in role_set.roles if r not in held]
+                    await self._add(kc, act, user_id, await resolve(kc, user_id, wanted, held))
+                    held |= set(role_set.roles)
             except Refused as refused:
                 kept = not await _delete_quietly(kc, user_id)
                 after = "It could not be deleted again: delete it in Keycloak." if kept else "It was deleted again."
@@ -244,16 +268,14 @@ class UserManagement:
         async with self.admin.connect() as kc:
             target = await self._target(kc, act, user_id, caller_id)
             add, remove = plan(self.sets, chosen, target.held)
-            resolved = await resolve(kc, add)
+            resolved = await resolve(kc, user_id, add, target.held)
             held = set(target.held)
             try:
                 if resolved:
-                    await _add(kc, user_id, resolved)
-                    act.changed = True
+                    await self._add(kc, act, user_id, resolved)
                     held |= set(add)
                 if remove:
-                    await _remove(kc, user_id, remove, target.mapped)
-                    act.changed = True
+                    await self._remove(kc, act, user_id, remove, target.mapped)
                     held -= set(remove)
             except Refused as refused:
                 act.sets_after = held_sets(self.sets, held)
@@ -302,24 +324,49 @@ class UserManagement:
             await kc.delete(user_id)
             act.changed = True
 
+    def _allowed(self, roles: list[RoleRef]) -> None:
+        """The last check before a mapping is sent: only the three sets' roles, whatever Keycloak would allow."""
+        outside = [r for r in roles if r not in assignable(self.sets)]
+        if outside:
+            raise invalid(f"XANA assigns only its role sets' roles, not {outside[0].label}.")
 
-async def _add(kc: AdminConnection, user_id: str, resolved: list[tuple[RoleRef, str | None, dict[str, Any]]]) -> None:
-    realm = [rep for _, client, rep in resolved if client is None]
-    if realm:
-        await kc.add_realm_roles(user_id, realm)
-    for client in dict.fromkeys(client for _, client, _ in resolved if client is not None):
-        await kc.add_client_roles(user_id, client, [rep for _, c, rep in resolved if c == client])
+    async def _add(self, kc: AdminConnection, act: Act, user_id: str, resolved: list[Resolved]) -> None:
+        """Maps these roles, the realm's at once and each client's at once; records each grant as it succeeds."""
+        self._allowed([role for role, _, _ in resolved])
+        groups: dict[str | None, list[Resolved]] = {}
+        for entry in resolved:
+            groups.setdefault(entry[1], []).append(entry)
+        for client_uuid, entries in groups.items():
+            reps = [rep for _, _, rep in entries]
+            if client_uuid is None:
+                await kc.add_realm_roles(user_id, reps)
+            else:
+                await kc.add_client_roles(user_id, client_uuid, reps)
+            act.changed = True
+            act.granted.extend(role.label for role, _, _ in entries)
+
+    async def _remove(
+        self, kc: AdminConnection, act: Act, user_id: str, roles: list[RoleRef], mapped: dict[str, Any]
+    ) -> None:
+        """Removes these roles, as the user's own mappings name them (with their ids); records each removal."""
+        self._allowed(roles)
+        realm = [r for r in mapped["realm"] if RoleRef(r["name"]) in roles]
+        if realm:
+            await kc.remove_realm_roles(user_id, realm)
+            act.changed = True
+            act.removed.extend(RoleRef(r["name"]).label for r in realm)
+        for client_id, client in mapped["clients"].items():
+            reps = [r for r in client["roles"] if RoleRef(r["name"], client_id) in roles]
+            if reps:
+                await kc.remove_client_roles(user_id, client["id"], reps)
+                act.changed = True
+                act.removed.extend(RoleRef(r["name"], client_id).label for r in reps)
 
 
-async def _remove(kc: AdminConnection, user_id: str, roles: list[RoleRef], mapped: dict[str, Any]) -> None:
-    """Removes these roles, as the user's own mappings name them (with their ids)."""
-    realm = [r for r in mapped["realm"] if RoleRef(r["name"]) in roles]
-    if realm:
-        await kc.remove_realm_roles(user_id, realm)
-    for client_id, client in mapped["clients"].items():
-        reps = [r for r in client["roles"] if RoleRef(r["name"], client_id) in roles]
-        if reps:
-            await kc.remove_client_roles(user_id, client["id"], reps)
+def administers(mappings: dict[str, Any]) -> bool:
+    """Whether the user holds a role of `realm-management` directly, as `AdminConnection.mappings` gives them."""
+    client = mappings["clients"].get(REALM_MANAGEMENT)
+    return bool(client and client["roles"])
 
 
 async def _delete_quietly(kc: AdminConnection, user_id: str) -> bool:

@@ -17,8 +17,9 @@
 
 The guards, in their order (design 6): no session of its own → 401 (the router's `require_operator`); not a tenant
 superuser → `unauthorized`, and Keycloak is not asked anything; user management off → `conflict` (`GET` answers
-`configured: false`); then, in `app.users.service`, an unknown role set → `invalid`, a service account → `not_found`,
-a tenant superuser or the caller → `conflict`. Every change and every refusal of a change is recorded; the answer
+`configured: false`); a change by a caller whose token names no `sub` → `conflict`; then, in `app.users.service`, an
+unknown role set → `invalid`, a service account → `not_found`, a tenant superuser, a holder of a `realm-management`
+role or the caller → `conflict`. Every change and every refusal of a change is recorded; the answer
 never waits for the record's row.
 """
 
@@ -36,7 +37,7 @@ from app.api.errors import refused_response
 from app.api.operator import Operator, sign_in_on
 from app.auth import OperatorSession
 from app.errors import Refused, conflict, invalid, unauthorized
-from app.users.service import MAX_PAGE_SIZE, MAX_SEARCH, PAGE_SIZE, Act, UserManagement
+from app.users.service import MAX_PAGE_SIZE, MAX_SEARCH, NO_SUBJECT, PAGE_SIZE, Act, UserManagement
 
 router = APIRouter(prefix="/api/users", tags=["users"])
 
@@ -120,6 +121,8 @@ async def _change(
             target_username=act.target_username,
             sets_before=act.sets_before,
             sets_after=act.sets_after,
+            roles_granted=act.granted,
+            roles_removed=act.removed,
             outcome=outcome,
             message=message,
         )
@@ -127,6 +130,9 @@ async def _change(
     try:
         _check_superuser(request, operator)
         _check_on(users)
+        if operator is not None and not operator.subject:
+            # Without the caller's id XANA couldn't keep them from changing themselves.
+            raise conflict(NO_SUBJECT)
         status, answer = await work(users, act)
     except Refused as refused:
         response = refused_response(refused)

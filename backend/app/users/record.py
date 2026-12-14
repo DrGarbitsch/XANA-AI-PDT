@@ -65,6 +65,8 @@ class UserAdminLog:
         sets_after: list[str] | None,
         outcome: str,
         message: str | None = None,
+        roles_granted: list[str] | None = None,
+        roles_removed: list[str] | None = None,
     ) -> dict[str, Any]:
         """Writes the log line at once and returns the entry for `store`."""
         entry = {
@@ -75,6 +77,9 @@ class UserAdminLog:
             "targetUsername": target_username,
             "setsBefore": sets_before,
             "setsAfter": sets_after,
+            # Every role mapped and unmapped, as it reads, also of a change that failed half way.
+            "rolesGranted": list(roles_granted or []),
+            "rolesRemoved": list(roles_removed or []),
             "outcome": outcome,
             "message": message,
         }
@@ -102,7 +107,8 @@ class UserAdminLog:
             async with self._db.transaction() as conn:
                 await conn.execute(
                     "INSERT INTO user_admin_actions (operator_id, operator_username, target_id, target_username,"
-                    " action, sets_before, sets_after, outcome, message) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)",
+                    " action, sets_before, sets_after, roles_granted, roles_removed, outcome, message)"
+                    " VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)",
                     (
                         entry["operatorId"],
                         entry["operatorUsername"],
@@ -111,6 +117,8 @@ class UserAdminLog:
                         entry["action"],
                         None if before is None else Jsonb(before),
                         None if after is None else Jsonb(after),
+                        Jsonb(entry["rolesGranted"]),
+                        Jsonb(entry["rolesRemoved"]),
                         entry["outcome"],
                         entry["message"],
                     ),
@@ -127,7 +135,8 @@ class UserAdminLog:
             async with self._db.transaction() as conn:
                 cur = await conn.execute(
                     "SELECT at, operator_id, operator_username, target_id, target_username, action, sets_before,"
-                    " sets_after, outcome, message FROM user_admin_actions ORDER BY at DESC, id DESC LIMIT %s",
+                    " sets_after, roles_granted, roles_removed, outcome, message FROM user_admin_actions"
+                    " ORDER BY at DESC, id DESC LIMIT %s",
                     (limit,),
                 )
                 rows = await cur.fetchall()
@@ -145,6 +154,8 @@ class UserAdminLog:
                     "targetUsername": row["target_username"],
                     "setsBefore": row["sets_before"],
                     "setsAfter": row["sets_after"],
+                    "rolesGranted": row["roles_granted"] or [],
+                    "rolesRemoved": row["roles_removed"] or [],
                     "outcome": row["outcome"],
                     "message": row["message"],
                 }

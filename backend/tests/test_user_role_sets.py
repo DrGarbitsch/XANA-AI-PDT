@@ -24,7 +24,7 @@ from app.errors import Refused
 from app.users.keycloak_admin import KeycloakAdmin
 from app.users.roles import RoleRef, held_roles, parse_role_sets, plan, resolve, role_sets, set_states
 from tests.conftest import make_settings
-from tests.users_support import ADMIN_CLIENT, ADMIN_SECRET, URL, AdminRealm
+from tests.users_support import ADMIN, ADMIN_CLIENT, ADMIN_SECRET, URL, AdminRealm
 
 SETS = role_sets(make_settings())
 
@@ -169,33 +169,62 @@ def admin(realm):
     return KeycloakAdmin(settings, transport=httpx.MockTransport(realm))
 
 
-async def test_roles_are_resolved_by_name_per_client():
+async def test_roles_are_resolved_among_those_the_user_may_be_given():
     realm = AdminRealm()
+    uid = realm.add_user("anna")
     async with admin(realm).connect() as kc:
-        resolved = await resolve(kc, [r for s in SETS for r in s.roles])
-    assert [(client_uuid, rep["id"]) for _, client_uuid, rep in resolved] == [
-        ("uuid-scorpio", "scorpio-Factory-Admin"),
-        ("uuid-fuseki", "fuseki-Factory-Admin"),
-        ("uuid-scorpio", "scorpio-Factory-Reader"),
-        ("uuid-fuseki", "fuseki-Factory-Reader"),
-        (None, "realm-kms-admin"),
+        resolved = await resolve(kc, uid, [r for s in SETS for r in s.roles], set())
+    assert [(client_uuid, rep) for _, client_uuid, rep in resolved] == [
+        ("uuid-scorpio", {"id": "scorpio-Factory-Admin", "name": "Factory-Admin"}),
+        ("uuid-fuseki", {"id": "fuseki-Factory-Admin", "name": "Factory-Admin"}),
+        ("uuid-scorpio", {"id": "scorpio-Factory-Reader", "name": "Factory-Reader"}),
+        ("uuid-fuseki", {"id": "fuseki-Factory-Reader", "name": "Factory-Reader"}),
+        (None, {"id": "realm-kms-admin", "name": "kms-admin"}),
     ]
-    # Each client is looked up once.
-    assert sum(1 for m, p, _ in realm.requests if p.endswith("/clients")) == 2
+    # The realm's roles once, each client role by the admin console's search; never the realm's roles or clients.
+    paths = [p.removeprefix(ADMIN) for _, p, _ in realm.admin_requests()]
+    assert paths.count(f"/users/{uid}/role-mappings/realm/available") == 1
+    assert paths.count(f"/ui-ext/available-roles/users/{uid}") == 4
+    assert not [p for p in paths if p.startswith(("/roles", "/clients"))]
+
+
+async def test_a_role_held_directly_is_not_listed_and_is_skipped():
+    realm = AdminRealm()
+    uid = realm.add_user("anna", realm=("kms-admin",), clients={"scorpio": ("Factory-Admin",)})
+    held = {RoleRef("kms-admin"), RoleRef("Factory-Admin", "scorpio")}
+    async with admin(realm).connect() as kc:
+        resolved = await resolve(kc, uid, [*SETS[0].roles, *SETS[2].roles], held)
+    assert [role.label for role, _, _ in resolved] == ["Factory-Admin on fuseki"]
 
 
 async def test_a_missing_kms_role_is_a_conflict_naming_it():
     realm = AdminRealm(realm_roles=("Tenant-Admin",))
+    uid = realm.add_user("anna")
     async with admin(realm).connect() as kc:
         with pytest.raises(Refused) as refused:
-            await resolve(kc, list(SETS[2].roles))
+            await resolve(kc, uid, list(SETS[2].roles), set())
     assert (refused.value.kind, refused.value.message) == ("conflict", "The realm lacks the realm role kms-admin.")
 
 
-async def test_a_missing_knowledge_base_client_is_a_conflict():
+async def test_a_missing_knowledge_base_client_is_a_conflict_naming_the_role():
     realm = AdminRealm()
-    del realm.clients["fuseki"]
+    del realm.clients["fuseki"], realm.client_roles["fuseki"]
+    uid = realm.add_user("anna")
     async with admin(realm).connect() as kc:
         with pytest.raises(Refused) as refused:
-            await resolve(kc, list(SETS[1].roles))
-    assert refused.value.message == "The realm has no client fuseki."
+            await resolve(kc, uid, list(SETS[1].roles), set())
+    assert (refused.value.kind, refused.value.message) == (
+        "conflict",
+        "The realm lacks the role Factory-Reader on client fuseki.",
+    )
+
+
+async def test_a_role_of_another_client_with_the_same_name_is_not_taken():
+    realm = AdminRealm()
+    realm.add_client("fuseki-copy", "Factory-Reader")
+    del realm.client_roles["fuseki"]["Factory-Reader"]
+    uid = realm.add_user("anna")
+    async with admin(realm).connect() as kc:
+        with pytest.raises(Refused) as refused:
+            await resolve(kc, uid, [RoleRef("Factory-Reader", "fuseki")], set())
+    assert refused.value.message == "The realm lacks the role Factory-Reader on client fuseki."
