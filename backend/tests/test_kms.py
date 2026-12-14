@@ -411,7 +411,7 @@ def test_upload_refused_without_the_role(token_dir):
     store = MemoryKmsStore()
     c = client(make(token_dir=token_dir, session=Session(roles=()), store=store))
     response = c.post("/api/kms/packages", json={"name": "x.kms.zip", "data_url": data_url(package())})
-    assert response.status_code == 401
+    assert response.status_code == 403
     assert "Factory-Admin or kms-admin" in response.json()["error"]["message"]
     assert store.uploads == {}
 
@@ -537,7 +537,7 @@ def test_a_factory_admin_may_not_touch_the_validation(token_dir):
     kube = Kube()
     c = client(make(kube=kube, token_dir=token_dir, session=Session(roles=(), client_roles=("Factory-Admin",))))
     response = c.post("/api/kms/actions", json={"target": "validation", "action": "undeploy"})
-    assert response.status_code == 401
+    assert response.status_code == 403
     assert "kms-admin" in response.json()["error"]["message"]
     assert not kube.jobs
 
@@ -548,7 +548,7 @@ def test_import_refused_without_either_role(token_dir):
     digest = uploaded(client(make(kube=kube, token_dir=token_dir, store=store)))
     c = client(make(kube=kube, token_dir=token_dir, store=store, session=Session(roles=("Factory-Viewer",))))
     response = c.post("/api/kms/actions", json={"target": "model", "action": "import", "digest": digest})
-    assert response.status_code == 401
+    assert response.status_code == 403
     assert "Factory-Admin or kms-admin" in response.json()["error"]["message"]
     assert not kube.jobs
 
@@ -557,7 +557,7 @@ def test_action_refused_without_the_role(token_dir):
     kube = Kube()
     c = client(make(kube=kube, token_dir=token_dir, session=Session(roles=())))
     response = c.post("/api/kms/actions", json={"target": "validation", "action": "undeploy"})
-    assert response.status_code == 401
+    assert response.status_code == 403
     assert not kube.jobs
 
 
@@ -901,7 +901,7 @@ def test_removing_needs_the_upload_role(token_dir):
     response = client(make(token_dir=token_dir, store=store, session=Session(roles=()))).delete(
         f"/api/kms/packages/{digest}"
     )
-    assert response.status_code == 401
+    assert response.status_code == 403
     assert asyncio_package(store, digest) is not None
 
 
@@ -1163,7 +1163,7 @@ def test_verify_again_is_an_action_for_whoever_may_upload(token_dir):
     assert len(verify_jobs(kube)) == 2
     nobody = client(make(kube=kube, token_dir=token_dir, store=store, session=Session(roles=())))
     refused = nobody.post("/api/kms/actions", json={"target": "package", "action": "verify", "digest": digest})
-    assert refused.status_code == 401
+    assert refused.status_code == 403
 
 
 def test_an_upload_still_succeeds_when_the_verify_job_cannot_start(token_dir):

@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 
 import httpx
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI
 from langchain_core.language_models import BaseChatModel
 
 from app.alerta import AlertaClient
@@ -46,7 +46,8 @@ from app.api import (
     stream,
     streaming,
 )
-from app.auth import KeycloakSession
+from app.api.operator import OperatorScope, require_operator
+from app.auth import KeycloakSession, current_operator
 from app.config import Settings, get_llm, load_settings
 from app.dataspace.connection import GatewayConnection
 from app.dataspace.credentials import CredentialStore
@@ -155,23 +156,23 @@ def create_app(
     gateway_connection = GatewayConnection(
         settings,
         CredentialStore(db, encryption_key and encryption_key.get_secret_value(), schema_ready),
-        company_id=lambda: session.status().get("company_id"),
+        company_id=session.company_id,
         transport=gateway_transport,
     )
     registry = RegistryClient(settings, gateway_connection.token, transport=gateway_transport)
     gateway_client = GatewayClient(gateway_connection, transport=gateway_transport, names=registry.names)
     service_identity = ServiceIdentity(settings)
 
-    def triggered_token() -> str | None:
-        """For what runs without an operator asking. Never for what someone asks through `/api`."""
-        return service_identity.token() or session.token()
+    # For what runs without an operator asking: the service identity only, never an operator's token, and never
+    # for what someone asks through `/api`.
+    triggered_token = service_identity.token
 
     machine_watch = MachineWatch(
         settings,
         triggered_token,
         session.enabled,
         identity_problem=lambda: service_identity.problem,
-        by_operator=lambda: session.enabled and service_identity.token() is None,
+        identity_configured=service_identity.configured,
     )
     health = health or HealthService(
         settings,
@@ -227,14 +228,25 @@ def create_app(
         timeout_s=settings.health_timeout_s,
     )
 
+    triggered_ontology = FusekiOntologySource(
+        settings.fuseki_url,
+        settings.fuseki_dataset,
+        settings.fuseki_graph_base,
+        token=triggered_token,
+        timeout_s=settings.health_timeout_s,
+    )
+
     def conversation_agent(state: RunState) -> ConversationAgent:
+        # A triggered run's own work, such as the review of what the machine builder sent, reads as the service
+        # identity; a question an operator asks reads with their token, whatever started the run.
+        own = state.source != OPERATOR and current_operator() is None
         return ConversationAgent(
             agent.llm,
-            agent.context,
+            (agent.triggered_context or agent.context) if own else agent.context,
             agent.history,
             incident_store.memory_for(state),
             alerts=agent.alerts,
-            ontology=ontology,
+            ontology=triggered_ontology if own else ontology,
             llm_timeout_s=settings.llm_timeout_s,
             callbacks=callbacks,
         )
@@ -258,8 +270,7 @@ def create_app(
             inbox.start()
             # With sign-in on as well: the backend's own client receives messages with nobody signed in.
             gateway_connection.start()
-        if not session.enabled:
-            live.start()
+        live.start()
         if settings.kms_deploy_enabled:
             app.state.kms.watch_builds()  # prepares packages again when the deployer's build key changes
         yield
@@ -295,14 +306,17 @@ def create_app(
     app.state.contexts = ContextAllowList(db, deployment_contexts(settings), schema_ready)
     app.state.deletions = DeletionLog(db, schema_ready)
     app.state.broker = ContextBroker(settings, session.token, contexts=app.state.contexts)
-    live = LiveUpdates(settings, session.token, session.enabled, app.state.broker)
+    # Live updates are shared by every operator, so they run on the service identity, with a broker client of their
+    # own: the explorer's carries the requesting operator's token.
+    live = LiveUpdates(
+        settings,
+        service_identity.token,
+        session.enabled,
+        ContextBroker(settings, service_identity.token, contexts=app.state.contexts),
+        identity_configured=service_identity.configured,
+    )
     app.state.live = live
     app.state.broker.on_write = live.expect_delivery
-
-    async def start_live_updates() -> None:
-        live.start()
-
-    session.on_sign_in.append(start_live_updates)
     session.on_sign_in.append(gateway_connection.on_sign_in)
     app.state.attribute_history = AttributeHistory(settings, session.token)
     app.state.prefixes = ContextPrefixes(settings.ngsi_context_url)
@@ -314,32 +328,34 @@ def create_app(
     app.state.service_identity = service_identity
     app.state.streaming = StreamingService(settings)
     app.state.kms = KmsService(settings, PostgresKmsStore(db), session)
-
-    async def wake_machine_watch() -> None:
-        machine_watch.wake()
-
-    session.on_sign_in.append(wake_machine_watch)
     errors.install(app)
     app.add_middleware(ConnectionInScope)
+    app.add_middleware(OperatorScope)
 
     @app.get("/healthz", include_in_schema=False)
     async def healthz() -> dict[str, str]:
         """Liveness only: the backend works without its dependencies, so it does not check them."""
         return {"status": "ok"}
 
+    # The auth routes decide for themselves: the configuration, the status and the sign-in are open. The webhooks,
+    # the deployer's routes and /healthz keep their own checks.
     app.include_router(auth.router)
-    app.include_router(diagnostics.router)
-    app.include_router(config.router)
-    app.include_router(runs.router)
-    app.include_router(incidents.router)
-    app.include_router(ngsi.router)
-    app.include_router(shacl.router)
-    app.include_router(alerta.router)
-    app.include_router(gateway.router)
-    app.include_router(ifric.router)
-    app.include_router(stream.router)
-    app.include_router(streaming.router)
-    app.include_router(kms.router)
+    session_required = [Depends(require_operator)]
+    for router in (
+        diagnostics.router,
+        config.router,
+        runs.router,
+        incidents.router,
+        ngsi.router,
+        shacl.router,
+        alerta.router,
+        gateway.router,
+        ifric.router,
+        stream.router,
+        streaming.router,
+        kms.router,
+    ):
+        app.include_router(router, dependencies=session_required)
     app.include_router(kms.internal)
     app.include_router(events.router)
     return app

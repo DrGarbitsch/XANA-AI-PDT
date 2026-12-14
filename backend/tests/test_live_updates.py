@@ -26,7 +26,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-from app.api import auth, errors, ngsi
+from app.api import errors, ngsi
 from app.auth import KeycloakSession
 from app.main import configure_logging, create_app
 from app.ngsi import live as live_module
@@ -36,6 +36,7 @@ from app.ngsi.stream import TRANSPORT, ConnectionInScope, origin_allowed
 from app.redact import Redactor
 from tests.conftest import make_settings
 
+HEADER = {"X-XANA-Request": "1"}
 TOKEN_A = "eyJhbGciOiJSUzI1NiJ9.token-a-payload.token-a-signature"
 TOKEN_B = "eyJhbGciOiJSUzI1NiJ9.token-b-payload.token-b-signature"
 
@@ -55,6 +56,7 @@ class FakeBroker:
         self.read_answer: int | None = None  # for reading one by its ID, as the platform's broker refuses with 403
         self.list_answer: int | object | None = None  # a status, or a JSON body, for the list
         self.renew_answer: int | None = None
+        self.create_answer: int | None = None
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
         self.requests.append(request)
@@ -71,6 +73,8 @@ class FakeBroker:
             return httpx.Response(self.read_answer, json=quoted)
         if request.method == "PATCH" and self.renew_answer is not None:
             return httpx.Response(self.renew_answer, json=quoted)
+        if not path and request.method == "POST" and self.create_answer is not None:
+            return httpx.Response(self.create_answer, json=quoted)
         if not path and request.method == "POST":
             body = json.loads(request.content)
             self.subscriptions[body["id"]] = body
@@ -121,7 +125,7 @@ class Clock:
 
 
 class World:
-    def __init__(self, token=TOKEN_A, sign_in=True, **settings) -> None:
+    def __init__(self, token=TOKEN_A, sign_in=True, identity_configured=True, **settings) -> None:
         self.token = token
         self.broker = FakeBroker()
         self.mqtt = FakeMqtt()
@@ -139,6 +143,7 @@ class World:
             tick_s=0.01,
             reconnect_s=(0.01,),
             transport=httpx.MockTransport(lambda request: httpx.Response(503)),
+            identity_configured=identity_configured,
         )
 
     async def settled(self, state="active"):
@@ -229,14 +234,36 @@ async def test_notify_address_is_the_one_scorpio_gets(world):
     await made.live.stop()
 
 
-async def test_no_subscription_before_sign_in():
+async def test_no_subscription_before_the_service_identity_has_a_token():
     made = World(token=None)
     made.live.start()
     await asyncio.sleep(0.05)
     assert made.broker.requests == []
     assert made.mqtt.passwords == []
-    assert made.live.health()["state"] == "waiting_for_sign_in"
+    assert made.live.health()["state"] == "waiting_for_identity"
     assert made.live.health()["status"] == "unavailable"
+    made.token = TOKEN_A  # the service identity's token arrives: no sign-in needed
+    await made.settled()
+    assert TOKEN_A in made.broker.uris()[0]
+    await made.live.stop()
+
+
+async def test_without_a_service_client_under_sign_in_it_is_not_configured():
+    made = World(token=None, identity_configured=False)
+    assert made.live.health()["status"] == "not_configured"
+    assert made.live.health()["state"] == "not_configured"
+    assert "KEYCLOAK_SERVICE_CLIENT_ID" in made.live.health()["detail"]
+    made.live.start()
+    await asyncio.sleep(0.05)
+    assert made.live._task is None and made.broker.requests == [] and made.mqtt.passwords == []
+    await made.live.stop()
+    assert made.live.health()["status"] == "not_configured"
+
+
+async def test_with_sign_in_off_no_service_client_is_needed():
+    made = World(token=None, sign_in=False, identity_configured=False)
+    made.live.start()
+    await made.settled()
     await made.live.stop()
 
 
@@ -333,8 +360,44 @@ async def test_refused_token_names_the_role():
     made.mqtt.failure = Refusal()
     made.live.start()
     await made.settled("refused")
-    assert "Factory-Reader" in made.live.health()["detail"]
+    assert "Factory-Admin or Factory-Reader on client scorpio" in made.live.health()["detail"]
     assert made.broker.subscriptions == {}
+    await made.live.stop()
+
+
+async def test_the_reasons_name_the_role_on_the_configured_platform_client():
+    """The service client needs a read role on the platform's client, whatever that client is called, for the MQTT
+    broker, and Subscriber besides for the context broker to keep its subscription."""
+    read = "Factory-Admin or Factory-Reader on client iff-platform"
+    subscribe = "Factory-Reader and Subscriber, or Factory-Admin, on client iff-platform"
+    unconfigured = World(token=None, identity_configured=False, keycloak_client_id="iff-platform")
+    assert subscribe in unconfigured.live.health()["detail"]
+
+    made = World(keycloak_client_id="iff-platform")
+    made.mqtt.failure = Refusal()
+    made.live.start()
+    await made.settled("refused")
+    assert read in made.live.health()["detail"] and "scorpio" not in made.live.health()["detail"]
+    await made.live.stop()
+
+    made = World(keycloak_client_id="iff-platform")
+    made.broker.create_answer = 403
+    made.live.start()
+    await made.settled("subscription_failed")
+    assert subscribe in made.live.health()["detail"] and "scorpio" not in made.live.health()["detail"]
+    await made.live.stop()
+
+
+async def test_a_subscription_refused_to_a_reader_names_subscriber():
+    """The platform's broker refuses creating a subscription to Factory-Reader alone (k3d: 403)."""
+    made = World()
+    made.broker.create_answer = 403
+    made.live.start()
+    await made.settled("subscription_failed")
+    health = made.live.health()
+    assert health["status"] == "unavailable"
+    assert "HTTP 403" in health["detail"]
+    assert "Factory-Reader and Subscriber, or Factory-Admin, on client scorpio" in health["detail"]
     await made.live.stop()
 
 
@@ -372,12 +435,12 @@ async def test_stop_deletes_the_subscription(world):
     assert world.broker.subscriptions == {}
 
 
-async def test_after_sign_out_it_waits_for_sign_in_and_with_sign_in_off_it_is_stopped():
+async def test_after_a_stop_it_is_stopped():
     signed = World()
     signed.live.start()
     await signed.settled()
     await signed.live.stop()
-    assert signed.live.health()["state"] == "waiting_for_sign_in"
+    assert signed.live.health()["state"] == "stopped"
     open_ = World(token=None, sign_in=False)
     open_.live.start()
     await open_.settled()
@@ -417,7 +480,7 @@ async def test_stop_during_a_create_leaves_nothing_with_the_token_in_it():
     assert made.live._exists is False  # the answer hasn't come yet
     await made.live.stop()
     assert made.broker.subscriptions == {}
-    assert made.live.health()["state"] == "waiting_for_sign_in"
+    assert made.live.health()["state"] == "stopped"
 
 
 async def test_stop_with_a_create_that_never_answers_still_tries_to_delete(monkeypatch):
@@ -437,7 +500,7 @@ async def test_stop_with_a_create_that_never_answers_still_tries_to_delete(monke
 async def test_delete_after_a_failed_create_ignores_not_found(world):
     world.live._maybe_exists = True
     await world.live.stop()
-    assert world.live.health()["state"] == "waiting_for_sign_in"
+    assert world.live.health()["state"] == "stopped"
 
 
 async def test_a_failed_sweep_is_tried_again_and_exactly_one_remains():
@@ -467,15 +530,21 @@ async def test_the_sweep_leaves_its_own_subscription(world):
     assert world.live._id in world.broker.subscriptions
 
 
-async def test_session_lost_stops_listening():
+async def test_a_service_token_that_lapses_leaves_the_subscription_and_the_listener():
     made = World()
     made.live.start()
     await made.settled()
     listener = made.live._listener
     made.token = None
-    await made.settled("waiting_for_sign_in")
-    assert listener.done()
-    assert made.live._listener is None
+    await asyncio.sleep(0.05)
+    assert not [r for r in made.broker.requests if r.method == "DELETE"]
+    assert len(made.broker.subscriptions) == 1
+    assert made.live._listener is listener and not listener.done()
+    assert made.live.health()["state"] == "active"
+    made.token = TOKEN_B
+    await asyncio.sleep(0.05)
+    [subscription] = made.broker.subscriptions.values()
+    assert TOKEN_B in subscription["notification"]["endpoint"]["uri"]
     await made.live.stop()
 
 
@@ -629,18 +698,13 @@ async def test_stop_succeeds_when_deleting_fails(world):
     await world.settled()
     world.broker.down = True
     await world.live.stop()
-    assert world.live.health()["state"] == "waiting_for_sign_in"
+    assert world.live.health()["state"] == "stopped"
 
 
-async def test_session_lost_stops_listening_and_a_new_sign_in_cleans_up(world):
-    world.live.start()
-    await world.settled()
-    world.broker.down = True  # it can't be deleted now
+async def test_a_token_that_lapses_before_the_first_create_waits_and_then_makes_one(world):
     world.token = None
-    await world.settled("waiting_for_sign_in")
-    left = dict(world.broker.subscriptions)
-    assert len(left) == 1
-    world.broker.down = False
+    world.live.start()
+    await world.settled("waiting_for_identity")
     world.token = TOKEN_B
     await world.settled()
     assert len(world.broker.subscriptions) == 1
@@ -890,42 +954,159 @@ def test_health_route_never_holds_the_endpoint():
     assert "token" not in json.dumps(answer)
 
 
-def test_sign_out_deletes_the_subscription_first():
-    order = []
-
-    class Live:
-        async def stop(self):
-            order.append("live")
-
-    class Session:
-        enabled = True
-
-        async def logout(self):
-            order.append("session")
-
-    app = FastAPI()
-    app.state.live = Live()
-    app.state.session = Session()
-    app.include_router(auth.router)
-    assert TestClient(app).post("/api/auth/logout").status_code == 204
-    assert order == ["live", "session"]
-
-    order.clear()
-    Session.enabled = False
-    assert TestClient(app).post("/api/auth/logout").status_code == 204
-    assert order == ["session"]
+SERVICE = {"keycloak_service_client_id": "xana", "keycloak_service_client_secret": "service-secret"}
 
 
-async def test_sign_in_starts_live_updates():
-    from app.main import create_app
+def signed_in_app(realm=None, retry_s=None, **settings):
+    from tests.session_support import URL, Realm
 
-    settings = make_settings(keycloak_url="http://keycloak.test")
-    app = create_app(settings, session=KeycloakSession(settings))
-    assert app.state.live._task is None
-    assert len(app.state.session.on_sign_in) == 3  # live updates, the dataspace connection, machine events
-    await app.state.session.on_sign_in[0]()
-    assert app.state.live._task is not None
-    await app.state.live.stop()
+    configured = make_settings(keycloak_url=URL, keycloak_client_id="scorpio", llm_provider="scripted", **settings)
+    retry = {"retry_s": retry_s} if retry_s is not None else {}
+    sessions = KeycloakSession(configured, transport=httpx.MockTransport(realm or Realm()), **retry)
+    return create_app(configured, session=sessions)
+
+
+def sign_in(client, name):
+    from tests.session_support import api_sign_in
+
+    client.cookies.clear()
+    answer = api_sign_in(client, name)
+    assert answer.status_code == 302 and "signin_error" not in answer.headers["location"]
+    return answer.cookies["xana_session"]
+
+
+def test_sign_in_and_out_neither_start_nor_stop_live_updates(monkeypatch):
+    app = signed_in_app(**SERVICE)
+    calls = []
+
+    async def stop():
+        calls.append("stop")
+
+    monkeypatch.setattr(app.state.live, "stop", stop)
+    monkeypatch.setattr(app.state.live, "start", lambda: calls.append("start"))
+    assert app.state.session.on_sign_in == [app.state.gateway_connection.on_sign_in]
+    with TestClient(app) as client:
+        assert calls == ["start"]  # at startup, for the service identity
+        sign_in(client, "alice")
+        sign_in(client, "bob")
+        assert client.post("/api/auth/logout", headers=HEADER).status_code == 200
+        assert calls == ["start"]
+    assert calls == ["start", "stop"]  # at shutdown
+
+
+def test_live_updates_run_on_the_service_identitys_token():
+    app = signed_in_app(**SERVICE)
+    identity = app.state.service_identity
+    identity._access, identity._expires_at = "the-service-token", time.time() + 300
+    assert app.state.live._token() == "the-service-token"
+    assert app.state.live._broker.headers()["Authorization"] == "Bearer the-service-token"
+    assert app.state.live._broker is not app.state.broker  # the explorer's carries the requesting operator's
+
+
+def test_an_operator_without_a_read_role_is_refused_naming_the_roles():
+    from tests.session_support import ADMIN, NOBODY, Realm
+
+    app = signed_in_app(Realm(alice=ADMIN, carol=NOBODY), **SERVICE)
+    with TestClient(app) as client:
+        sign_in(client, "carol")
+        with client.websocket_connect("/api/ngsi/ws") as socket:
+            app.state.live.deliver(notification("urn:a"))
+            message = socket.receive_json()
+            assert message["type"] == "error" and message["error"]["kind"] == "unauthorized"
+            assert "Factory-Admin or Factory-Reader on client scorpio" in message["error"]["message"]
+            with pytest.raises(WebSocketDisconnect) as closed:
+                socket.receive_json()
+            assert closed.value.code == ngsi.NO_READ_ROLE_CODE
+        assert not app.state.live._watchers
+
+
+def test_a_sign_out_closes_only_that_operators_stream():
+    from tests.session_support import ADMIN, READER, Realm
+
+    app = signed_in_app(Realm(alice=ADMIN, bob=READER), **SERVICE)
+    with TestClient(app) as client:
+        alice, bob = sign_in(client, "alice"), sign_in(client, "bob")
+        client.cookies.clear()
+        client.cookies.set("xana_session", alice)
+        with client.websocket_connect("/api/ngsi/ws") as alices:
+            client.cookies.clear()
+            client.cookies.set("xana_session", bob)
+            with client.websocket_connect("/api/ngsi/ws") as bobs:
+                app.state.live.deliver(notification("urn:a"))
+                assert _next_change(alices)["entity_id"] == "urn:a"
+                assert _next_change(bobs)["entity_id"] == "urn:a"
+                client.cookies.clear()
+                client.cookies.set("xana_session", alice)
+                assert client.post("/api/auth/logout", headers=HEADER).status_code == 200
+                with pytest.raises(WebSocketDisconnect) as closed:
+                    _next_change(alices)
+                assert closed.value.code == ngsi.SESSION_ENDED_CODE
+                app.state.live.deliver(notification("urn:b"))
+                assert _next_change(bobs)["entity_id"] == "urn:b"
+
+
+def _streams_of(client, alice, bob):
+    client.cookies.clear()
+    client.cookies.set("xana_session", alice)
+    alices = client.websocket_connect("/api/ngsi/ws")
+    client.cookies.clear()
+    client.cookies.set("xana_session", bob)
+    bobs = client.websocket_connect("/api/ngsi/ws")
+    return alices, bobs
+
+
+def _closed_while_the_other_goes_on(app, alices, bobs, end):
+    app.state.live.deliver(notification("urn:a"))
+    assert _next_change(alices)["entity_id"] == "urn:a"
+    assert _next_change(bobs)["entity_id"] == "urn:a"
+    end()
+    with pytest.raises(WebSocketDisconnect) as closed:
+        _next_change(alices)
+    assert closed.value.code == ngsi.SESSION_ENDED_CODE == 4401
+    app.state.live.deliver(notification("urn:b"))
+    assert _next_change(bobs)["entity_id"] == "urn:b"
+
+
+def test_a_session_ended_by_failed_refreshes_closes_its_stream():
+    from tests.session_support import ADMIN, READER, Realm
+
+    # A token for 61 s is refreshed after a second; alice's refreshes then fail five times in a row.
+    realm = Realm(expires_in=61, alice=ADMIN, bob=READER)
+    app = signed_in_app(realm, retry_s=0.01, **SERVICE)
+    with TestClient(app) as client:
+        alices, bobs = _streams_of(client, sign_in(client, "alice"), sign_in(client, "bob"))
+        with alices as alices, bobs as bobs:
+            _closed_while_the_other_goes_on(app, alices, bobs, lambda: realm.failing.add("alice"))
+        assert realm.refreshes("alice") >= 5
+        assert app.state.session.count == 1
+
+
+def test_a_session_ended_by_the_limit_on_sessions_closes_its_stream():
+    from app.auth import MAX_SESSIONS
+    from tests.session_support import ADMIN, READER, Realm
+
+    app = signed_in_app(Realm(alice=ADMIN, bob=READER, carol=READER), **SERVICE)
+    with TestClient(app) as client:
+        alice, bob = sign_in(client, "alice"), sign_in(client, "bob")
+        alices, bobs = _streams_of(client, alice, bob)  # alice's is the session used least recently
+
+        def sign_in_up_to_the_limit():
+            for _ in range(MAX_SESSIONS - 1):
+                sign_in(client, "carol")
+            assert app.state.session.count == MAX_SESSIONS == 200
+
+        with alices as alices, bobs as bobs:
+            _closed_while_the_other_goes_on(app, alices, bobs, sign_in_up_to_the_limit)
+
+
+def test_without_a_service_client_live_updates_are_not_configured_whoever_signs_in():
+    app = signed_in_app()
+    with TestClient(app) as client:
+        sign_in(client, "alice")
+        health = client.get("/api/ngsi/subscription-health").json()
+        assert (health["status"], health["state"]) == ("not_configured", "not_configured")
+        assert "service client" in health["detail"]
+        assert app.state.live._task is None
 
 
 # Tokens in logs -------------------------------------------------------------------------------

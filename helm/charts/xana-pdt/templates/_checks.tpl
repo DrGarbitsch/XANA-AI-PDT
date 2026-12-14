@@ -28,6 +28,9 @@ from counts as present, so nothing stops a render that apply would pass.
 {{- $makeKey := "Make one with: python -c 'from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())'" -}}
 {{- $value := dict -}}
 {{- range $k, $v := $c }}{{ $_ := set $value $k ($v | toString) }}{{ end -}}
+{{- with .resolved.serviceClientId }}{{ $_ := set $value "KEYCLOAK_SERVICE_CLIENT_ID" . }}{{ end -}}
+{{- $_ := unset $value "PUBLIC_URL" -}}
+{{- with .resolved.publicUrl }}{{ $_ := set $value "PUBLIC_URL" . }}{{ end -}}
 {{- /* The language model. */ -}}
 {{- if and (eq ($value.LLM_PROVIDER | default "") "anthropic") (not $has.ANTHROPIC_API_KEY) -}}
 {{- fail "ANTHROPIC_API_KEY is required when LLM_PROVIDER is anthropic" -}}
@@ -56,6 +59,20 @@ from counts as present, so nothing stops a render that apply would pass.
 {{- end -}}
 {{- if and $value.KEYCLOAK_SERVICE_CLIENT_ID (not $value.KEYCLOAK_URL) -}}
 {{- fail "KEYCLOAK_URL is required when KEYCLOAK_SERVICE_CLIENT_ID is set" -}}
+{{- end -}}
+{{- /* The sign-in on Keycloak's page: the operator client's secret and XANA's address as browsers reach it. */ -}}
+{{- if and $value.KEYCLOAK_URL (not $has.KEYCLOAK_OPERATOR_CLIENT_SECRET) -}}
+{{- fail "KEYCLOAK_OPERATOR_CLIENT_SECRET is required when KEYCLOAK_URL is set" -}}
+{{- end -}}
+{{- if and $value.KEYCLOAK_URL (not $value.PUBLIC_URL) -}}
+{{- fail "PUBLIC_URL is required when KEYCLOAK_URL is set" -}}
+{{- end -}}
+{{- range $name := list "PUBLIC_URL" "KEYCLOAK_PUBLIC_URL" -}}
+{{- with index $value $name -}}
+{{- if and $value.KEYCLOAK_URL (not (regexMatch "^https?://[^/?#\\s]+[^?#\\s]*$" .)) -}}
+{{- fail (printf "%s: must be an http or https address without a query, for example https://xana.example.org" $name) -}}
+{{- end -}}
+{{- end -}}
 {{- end -}}
 {{- /* Tracing: a key only a lookup would give, without a cluster, isn't known to be missing. */ -}}
 {{- if or (and $s.LANGFUSE_PUBLIC_KEY (not $has.LANGFUSE_SECRET_KEY)) (and $s.LANGFUSE_SECRET_KEY (not $has.LANGFUSE_PUBLIC_KEY)) -}}

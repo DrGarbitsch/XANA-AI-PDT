@@ -13,10 +13,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 #
-"""A token of the backend's own, for what runs with nobody signed in.
+"""A token of the backend's own, for what runs without an operator asking.
 
-Only the subscription and triggered runs use it. Nothing under `/api` does, as until sign-in protects those
-routes, nothing there says who is calling. See `gh-30-machine-event-runs`'s design.
+Only the machine watch, triggered runs and the live-updates subscription use it, and with sign-in on nothing else
+stands in for it. Nothing under `/api` does: a request there carries its operator's token. See
+`gh-30-machine-event-runs`' and `operator-sessions`' designs.
 """
 
 from __future__ import annotations
