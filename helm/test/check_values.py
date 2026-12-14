@@ -478,8 +478,7 @@ def check_secrets_in_the_namespace(helm_dir: Path) -> None:
     print("each environment names only its own Secrets and the configured ones: checked")
 
 
-RETIRED_KEYS = {"ingressClass": "ingressClassName", "existingSecret": "secretLookups", "extraConfig": "its own key",
-                "keycloakAccountUrl": "first sign-in"}
+RETIRED_KEYS = {"ingressClass": "ingressClassName", "existingSecret": "secretLookups", "extraConfig": "its own key"}
 
 
 def check_retired_keys_stop(helm_dir: Path) -> None:

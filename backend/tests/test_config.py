@@ -309,7 +309,3 @@ def test_the_operator_clients_secret_is_never_printed_and_is_redacted(monkeypatc
     assert (s.public_url, s.keycloak_browser_url) == ("http://localhost:5173", "http://localhost:8081")
     assert OPERATOR_SECRET not in repr(s) and OPERATOR_SECRET not in str(s)
     assert OPERATOR_SECRET not in s.redactor()(f"client_secret={OPERATOR_SECRET}")
-
-
-def test_the_account_page_setting_is_gone():
-    assert "keycloak_account_url" not in type(load_settings(_env_file=None)).model_fields

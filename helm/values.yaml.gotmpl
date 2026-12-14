@@ -34,8 +34,7 @@
 {{- end }}
 {{- /* Keys the environment files used to have; one still set stops the render. */}}
 {{- $retired := dict "ingressClass" "use ingressClassName instead" "existingSecret" "use secretLookups instead"
-  "extraConfig" "give each setting its own key, as listed in helm/README.md"
-  "keycloakAccountUrl" "a new user now sets a new password at the first sign-in, on Keycloak's sign-in page; remove the key" }}
+  "extraConfig" "give each setting its own key, as listed in helm/README.md" }}
 {{- range $key := keys $retired | sortAlpha }}
 {{- if hasKey $.Values $key }}
 {{- fail (printf "%s in the environment file is no longer read: %s." $key (index $retired $key)) }}
