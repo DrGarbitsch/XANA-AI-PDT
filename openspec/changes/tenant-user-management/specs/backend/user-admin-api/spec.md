@@ -100,6 +100,10 @@ For each listed user the backend SHALL say, per role set, whether the user holds
 - **WHEN** the realm has the service account of a client
 - **THEN** it is not listed, and any route naming its id answers `not_found`
 
+#### Scenario: The total without service accounts
+- **WHEN** the realm has 4 users and 3 service accounts whose names match the search, and the first page of 3 is asked for
+- **THEN** 3 users are listed, the total is 4, and the answer says that more follow
+
 ### Requirement: Create a user
 `POST /api/users` SHALL create an enabled user with a username, first name, last name, e-mail, a temporary password to change at the first sign-in, and then the chosen role sets, looked up for the new user. All four fields SHALL be required. A taken username or e-mail SHALL be refused as `conflict`, an empty or invalid field as `invalid`, naming it. When a role is missing or refused, the user SHALL be deleted again.
 

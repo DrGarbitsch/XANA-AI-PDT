@@ -132,7 +132,9 @@ assigning only the `scorpio` roles (users would lack the knowledge base's roles 
 - **Reset**: a new temporary credential plus `UPDATE_PASSWORD`, and the user's sessions are ended.
 - **Delete**: `DELETE /users/{id}` only when the body's `confirm` equals the username.
 - **List**: `GET /users?first&max&search&briefRepresentation=false` plus, per listed user, its realm and the two
-  clients' role mappings — bounded by the page size (default 25, at most 100). `GET /users/count` gives the total.
+  clients' role mappings — bounded by the page size (default 25, at most 100). Keycloak's own count
+  and paging include service accounts, so the backend reads the matching users 100 at a time (at most 100 pages),
+  leaves the service accounts out, and takes the page and the total from what is left.
 
 Alternatives: e-mail invitations through `execute-actions-email` (no mail server on the platform); delete without a
 typed confirmation (too easy to hit by mistake); disable only, never delete (keeps stale accounts forever).
@@ -197,7 +199,7 @@ links to the account page.
 
 This replaces an earlier design for the password grant, which can't run a required action: Keycloak refused the
 correct temporary password with 400 `invalid_grant` "Account is not fully set up", so XANA recognised that answer and
-pointed the user to the realm's account page (`KEYCLOAK_ACCOUNT_URL`) first. With the code flow that detour, its
+pointed the user to the realm's account page first. With the code flow that detour, its
 setting and its refusal are gone.
 
 Alternatives:
